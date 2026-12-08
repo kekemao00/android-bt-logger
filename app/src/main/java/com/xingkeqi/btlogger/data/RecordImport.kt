@@ -72,6 +72,8 @@ fun parseExportedRows(
             leftBatteryLevel = row.cell("左耳电量").toLevelOrUnknown(),
             rightBatteryLevel = row.cell("右耳电量").toLevelOrUnknown(),
             caseBatteryLevel = row.cell("充电仓电量").toLevelOrUnknown(),
+            leftEarbudRole = row.cell("左耳主从").toRoleOrUnknown(),
+            rightEarbudRole = row.cell("右耳主从").toRoleOrUnknown(),
             volume = row.cell("媒体音量").removeSuffix("%").trim().toIntOrNull() ?: 0,
             isPlaying = row.cell("正在播放") == "是",
             eventType = eventType,
@@ -85,8 +87,19 @@ fun parseExportedRows(
 
 const val EXPORT_TIME_PATTERN = "yyyy-MM-dd HH:mm:ss"
 
+/** 导出表格里左右耳主从的写法；导出与导入共用，保证读得回来 */
+const val EXPORT_ROLE_PRIMARY = "主"
+const val EXPORT_ROLE_SECONDARY = "从"
+
 /** 导出时未知电量写“未上报”或留空，读回统一为未知 */
 private fun String.toLevelOrUnknown(): Int = toIntOrNull()?.takeIf { it in 0..100 } ?: DEVICE_BATTERY_LEVEL_UNKNOWN
+
+/** 留空（未上报）或没有这一列的旧表格读回未知 */
+private fun String.toRoleOrUnknown(): Int = when (this) {
+    EXPORT_ROLE_PRIMARY -> EARBUD_ROLE_PRIMARY
+    EXPORT_ROLE_SECONDARY -> EARBUD_ROLE_SECONDARY
+    else -> EARBUD_ROLE_UNKNOWN
+}
 
 private fun parseTime(text: String, format: SimpleDateFormat): Long? =
     if (text.isBlank()) null else try {

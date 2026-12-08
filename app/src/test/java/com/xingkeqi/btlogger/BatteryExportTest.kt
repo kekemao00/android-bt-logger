@@ -2,6 +2,8 @@ package com.xingkeqi.btlogger
 
 import com.xingkeqi.btlogger.data.DEVICE_BATTERY_LEVEL_UNKNOWN
 import com.xingkeqi.btlogger.data.DeviceInfo
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
 import com.xingkeqi.btlogger.domain.battery.BatteryChannel
 import com.xingkeqi.btlogger.data.RecordEventType
 import com.xingkeqi.btlogger.data.RecordInfo
@@ -107,8 +109,10 @@ class BatteryExportTest {
         earbudRecord(12, 1, RecordEventType.BATTERY_CHANGED, 100, 100, 100, 60),
         earbudRecord(13, 20, RecordEventType.BATTERY_CHANGED, 95, 95, 100, 60),
         earbudRecord(14, 30, RecordEventType.BATTERY_CHANGED, 95, 95, 95, 60),
-        earbudRecord(15, 40, RecordEventType.BATTERY_CHANGED, 90, 90, 95, 60),
-        earbudRecord(16, 60, RecordEventType.BATTERY_CHANGED, 90, 90, 90, 60),
+        earbudRecord(15, 40, RecordEventType.BATTERY_CHANGED, 90, 90, 95, 60)
+            .copy(leftEarbudRole = EARBUD_ROLE_PRIMARY, rightEarbudRole = EARBUD_ROLE_SECONDARY),
+        earbudRecord(16, 60, RecordEventType.BATTERY_CHANGED, 90, 90, 90, 60)
+            .copy(leftEarbudRole = EARBUD_ROLE_SECONDARY, rightEarbudRole = EARBUD_ROLE_PRIMARY),
         earbudRecord(17, 70, RecordEventType.DISCONNECTED, 90, 90, 90, 60)
     ).shuffled(java.util.Random(5))
 
@@ -148,6 +152,8 @@ class BatteryExportTest {
         assertEquals(expected.map { it.leftBatteryLevel }, imported.map { it.leftBatteryLevel })
         assertEquals(expected.map { it.rightBatteryLevel }, imported.map { it.rightBatteryLevel })
         assertEquals(expected.map { it.caseBatteryLevel }, imported.map { it.caseBatteryLevel })
+        assertEquals(expected.map { it.leftEarbudRole }, imported.map { it.leftEarbudRole })
+        assertEquals(expected.map { it.rightEarbudRole }, imported.map { it.rightEarbudRole })
         dir.deleteRecursively()
     }
 

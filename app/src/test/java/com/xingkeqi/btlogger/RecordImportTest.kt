@@ -2,6 +2,9 @@ package com.xingkeqi.btlogger
 
 import com.xingkeqi.btlogger.data.CODEC_LIST_UNAVAILABLE
 import com.xingkeqi.btlogger.data.DEVICE_BATTERY_LEVEL_UNKNOWN
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_UNKNOWN
 import com.xingkeqi.btlogger.data.EXPORT_TIME_PATTERN
 import com.xingkeqi.btlogger.data.RecordEventType
 import com.xingkeqi.btlogger.data.parseExportedRows
@@ -90,5 +93,24 @@ class RecordImportTest {
             List(4) { DEVICE_BATTERY_LEVEL_UNKNOWN },
             listOf(connect.headsetBatteryLevel, connect.leftBatteryLevel, connect.rightBatteryLevel, connect.caseBatteryLevel)
         )
+    }
+
+    @Test
+    fun parseExportedRows_readsEarbudRolesAndTreatsMissingAsUnknown() {
+        val roleHeader = listOf("设备名称", "蓝牙地址", "记录时间", "事件", "左耳电量", "右耳电量", "左耳主从", "右耳主从")
+        val rows = listOf(
+            listOf("SOUNDPEATS", "11:22:33:44:55:66", "2026-12-08 10:00:00", "电量更新", "85", "72", "主", "从"),
+            listOf("SOUNDPEATS", "11:22:33:44:55:66", "2026-12-08 10:05:00", "电量更新", "85", "72", "", "")
+        )
+        val (withRole, withoutRole) = parseExportedRows(roleHeader, rows, utc).map { it.record }
+
+        assertEquals(listOf(EARBUD_ROLE_PRIMARY, EARBUD_ROLE_SECONDARY), listOf(withRole.leftEarbudRole, withRole.rightEarbudRole))
+        assertEquals(listOf(EARBUD_ROLE_UNKNOWN, EARBUD_ROLE_UNKNOWN), listOf(withoutRole.leftEarbudRole, withoutRole.rightEarbudRole))
+        // 没有主从列的旧表格
+        val legacy = parseExportedRows(header, listOf(List(header.size) { "" }.toMutableList().apply {
+            this[header.indexOf("蓝牙地址")] = "11:22:33:44:55:66"
+            this[header.indexOf("记录时间")] = "2026-12-08 10:00:00"
+        }), utc).single().record
+        assertEquals(listOf(EARBUD_ROLE_UNKNOWN, EARBUD_ROLE_UNKNOWN), listOf(legacy.leftEarbudRole, legacy.rightEarbudRole))
     }
 }

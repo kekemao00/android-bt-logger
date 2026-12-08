@@ -4,6 +4,10 @@ import android.bluetooth.BluetoothDevice
 import com.blankj.utilcode.util.TimeUtils
 import com.xingkeqi.btlogger.data.BLUETOOTH_VERSION_UNKNOWN
 import com.xingkeqi.btlogger.data.DeviceInfo
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
+import com.xingkeqi.btlogger.data.EXPORT_ROLE_PRIMARY
+import com.xingkeqi.btlogger.data.EXPORT_ROLE_SECONDARY
 import com.xingkeqi.btlogger.data.RecordEventType
 import com.xingkeqi.btlogger.data.RecordInfo
 import com.xingkeqi.btlogger.data.buildBatteryExport
@@ -21,11 +25,11 @@ const val EXCEL_MIME_TYPE = "application/vnd.ms-excel"
 
 /**
  * 只记录耳机电量后不再导出“手机电量”列；导入按表头名称读取，旧表格里的该列仍可导入。
- * 左耳、右耳、充电仓电量来自 SOUNDPEATS 私有协议，未开启读取时留空。
+ * 左耳、右耳、充电仓电量来自 SOUNDPEATS 私有协议，未开启读取时留空；左耳、右耳主从只有测试固件上报，写“主”“从”或留空。
  */
 private val EXPORT_HEADERS = listOf(
     "设备名称", "设备别名", "蓝牙地址", "记录时间", "绑定状态", "设备类型", "蓝牙版本",
-    "事件", "耳机电量", "左耳电量", "右耳电量", "充电仓电量", "媒体音量", "正在播放", "UUID",
+    "事件", "耳机电量", "左耳电量", "右耳电量", "充电仓电量", "左耳主从", "右耳主从", "媒体音量", "正在播放", "UUID",
     "手机支持编解码", "双方可用编解码", "当前使用编解码"
 )
 
@@ -96,6 +100,8 @@ fun saveDataToSheet(
                 item.leftBatteryLevel.toLevelCell(),
                 item.rightBatteryLevel.toLevelCell(),
                 item.caseBatteryLevel.toLevelCell(),
+                item.leftEarbudRole.toRoleCell(),
+                item.rightEarbudRole.toRoleCell(),
                 "${item.volume}%",
                 if (item.isPlaying == 1) "是" else "否",
                 item.uuids,
@@ -230,6 +236,12 @@ private fun getCurrentDateTime(): String {
 
 /** 左右耳、充电仓电量：未知时留空，大多数耳机没有这几列数据，避免整列“未上报” */
 private fun Int.toLevelCell(): String = takeIf { it in 0..100 }?.toString().orEmpty()
+
+private fun Int.toRoleCell(): String = when (this) {
+    EARBUD_ROLE_PRIMARY -> EXPORT_ROLE_PRIMARY
+    EARBUD_ROLE_SECONDARY -> EXPORT_ROLE_SECONDARY
+    else -> ""
+}
 
 private fun channelLabel(channel: BatteryChannel): String = when (channel) {
     BatteryChannel.HEADSET -> "系统上报"
