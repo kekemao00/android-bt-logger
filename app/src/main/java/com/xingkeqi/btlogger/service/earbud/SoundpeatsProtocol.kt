@@ -1,5 +1,9 @@
 package com.xingkeqi.btlogger.service.earbud
 
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_UNKNOWN
+
 /**
  * SOUNDPEATS App 读取左耳、右耳与充电仓电量所用的 SPP 私有协议（纯 Kotlin，不依赖 Android）。
  *
@@ -95,6 +99,20 @@ enum class EarbudPart { LEFT, RIGHT, CASE }
 
 /** 这只耳机当前是主耳还是从耳；系统蓝牙（HFP）上报的是主耳的电量 */
 enum class EarbudRole { PRIMARY, SECONDARY }
+
+/** 写入记录表的取值，见 [EARBUD_ROLE_PRIMARY] */
+fun EarbudRole?.toRoleCode(): Int = when (this) {
+    EarbudRole.PRIMARY -> EARBUD_ROLE_PRIMARY
+    EarbudRole.SECONDARY -> EARBUD_ROLE_SECONDARY
+    null -> EARBUD_ROLE_UNKNOWN
+}
+
+/** 记录表里的取值还原为主从；未知或无法识别时为 null */
+fun Int.toEarbudRole(): EarbudRole? = when (this) {
+    EARBUD_ROLE_PRIMARY -> EarbudRole.PRIMARY
+    EARBUD_ROLE_SECONDARY -> EarbudRole.SECONDARY
+    else -> null
+}
 
 /**
  * 一条电量回复。

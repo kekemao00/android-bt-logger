@@ -33,19 +33,17 @@ import com.xingkeqi.btlogger.data.DEVICE_BATTERY_LEVEL_UNKNOWN
 import com.xingkeqi.btlogger.data.Device
 import com.xingkeqi.btlogger.data.DeviceConnectionRecord
 import com.xingkeqi.btlogger.data.DeviceDao
-import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
-import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
-import com.xingkeqi.btlogger.data.EARBUD_ROLE_UNKNOWN
 import com.xingkeqi.btlogger.data.MessageEvent
 import com.xingkeqi.btlogger.data.RecordEventType
 import com.xingkeqi.btlogger.data.RecordDao
 import com.xingkeqi.btlogger.domain.keepalive.staleDisconnectAt
 import com.xingkeqi.btlogger.service.earbud.EarbudLevels
 import com.xingkeqi.btlogger.service.earbud.EarbudReaderStatusStore
-import com.xingkeqi.btlogger.service.earbud.EarbudRole
 import com.xingkeqi.btlogger.service.earbud.RfcommEarbudLink
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsBatteryReader
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsProtocol
+import com.xingkeqi.btlogger.service.earbud.toEarbudRole
+import com.xingkeqi.btlogger.service.earbud.toRoleCode
 import com.xingkeqi.btlogger.service.playback.AndroidMediaPlaybackControl
 import com.xingkeqi.btlogger.service.playback.PlaybackAutoResumer
 import com.xingkeqi.btlogger.utils.ACTION_BLUETOOTH_DEVICE_BATTERY_LEVEL_CHANGED
@@ -1618,18 +1616,6 @@ private fun DeviceConnectionRecord.toEarbudLevels(): EarbudLevels = EarbudLevels
     leftRole = leftEarbudRole.toEarbudRole(),
     rightRole = rightEarbudRole.toEarbudRole()
 )
-
-private fun EarbudRole?.toRoleCode(): Int = when (this) {
-    EarbudRole.PRIMARY -> EARBUD_ROLE_PRIMARY
-    EarbudRole.SECONDARY -> EARBUD_ROLE_SECONDARY
-    null -> EARBUD_ROLE_UNKNOWN
-}
-
-private fun Int.toEarbudRole(): EarbudRole? = when (this) {
-    EARBUD_ROLE_PRIMARY -> EarbudRole.PRIMARY
-    EARBUD_ROLE_SECONDARY -> EarbudRole.SECONDARY
-    else -> null
-}
 
 /** 系统转发 HFP 厂商事件时附带的类别，见 `HeadsetStateMachine.broadcastVendorSpecificEventIntent` */
 private fun vendorEventCategory(companyId: Int): String =

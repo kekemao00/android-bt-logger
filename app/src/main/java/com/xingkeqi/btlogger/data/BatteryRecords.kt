@@ -1,5 +1,6 @@
 package com.xingkeqi.btlogger.data
 
+import com.xingkeqi.btlogger.domain.battery.BatteryChannel
 import com.xingkeqi.btlogger.domain.battery.BatteryReading
 import com.xingkeqi.btlogger.domain.battery.DeviceBatteryHistory
 import com.xingkeqi.btlogger.domain.battery.ReadingKind
@@ -64,13 +65,36 @@ fun List<BatteryRecordRow>.toDeviceHistories(): List<DeviceBatteryHistory> =
 data class LevelChange(val previousLevel: Int, val heldMillis: Long)
 
 /**
+ * 主耳从一只换到另一只。
+ *
+ * @param from 本次连接里上一次已知的主耳，[BatteryChannel.LEFT] 或 [BatteryChannel.RIGHT]
+ */
+data class PrimaryChange(val from: BatteryChannel, val to: BatteryChannel)
+
+/**
  * 一条“电量更新”里各来源的变化；没有变化的来源为 null。
+ *
+ * @param primary 这条记录里主耳换了一只；只有带主从信息的测试固件才会有
  */
 data class RecordLevelChanges(
     val headset: LevelChange? = null,
     val left: LevelChange? = null,
-    val right: LevelChange? = null
+    val right: LevelChange? = null,
+    val primary: PrimaryChange? = null
 )
+
+/**
+ * 这条记录里的主耳：恰好一只耳机报为主耳时才算；没有主从信息或两只都报主耳（数据异常）时为 null。
+ */
+fun RecordInfo.primaryEar(): BatteryChannel? {
+    val leftPrimary = leftEarbudRole == EARBUD_ROLE_PRIMARY
+    val rightPrimary = rightEarbudRole == EARBUD_ROLE_PRIMARY
+    return when {
+        leftPrimary && !rightPrimary -> BatteryChannel.LEFT
+        rightPrimary && !leftPrimary -> BatteryChannel.RIGHT
+        else -> null
+    }
+}
 
 /**
  * 为每条“电量更新”找出系统上报、左耳、右耳各自之前的那一档电量与持续时长，按记录 id 索引。
@@ -86,9 +110,34 @@ fun recordLevelChanges(records: List<RecordInfo>): Map<Int, RecordLevelChanges> 
     val headset = levelChanges(sorted, resetOnUnknown = false) { it.headsetBatteryLevel }
     val left = levelChanges(sorted, resetOnUnknown = true) { it.leftBatteryLevel }
     val right = levelChanges(sorted, resetOnUnknown = true) { it.rightBatteryLevel }
-    return (headset.keys + left.keys + right.keys).associateWith { id ->
-        RecordLevelChanges(headset = headset[id], left = left[id], right = right[id])
+    val primary = primaryChanges(sorted)
+    return (headset.keys + left.keys + right.keys + primary.keys).associateWith { id ->
+        RecordLevelChanges(headset = headset[id], left = left[id], right = right[id], primary = primary[id])
     }
+}
+
+/**
+ * 主耳切换：与本次连接里上一次已知的主耳不同即算一次，断开后重新开始。
+ *
+ * Why: 主耳负责与手机通信、耗电更多，测试同事要知道掉电变快是不是因为换了主耳。
+ * 不知道主从的记录（正式版固件、两只都放回充电仓、读取通道断开）直接跳过、不清空上一次的主耳：
+ * 通道断开重连后主耳没变就不算切换；中间换了也照实记下，只是切换时刻取重新读到的那一刻。
+ *
+ * @param sorted 按时间升序
+ */
+private fun primaryChanges(sorted: List<RecordInfo>): Map<Int, PrimaryChange> {
+    val changes = HashMap<Int, PrimaryChange>()
+    var primary: BatteryChannel? = null
+    sorted.forEach { record ->
+        val current = record.primaryEar()
+        val previous = primary
+        if (current != null && previous != null && current != previous && record.eventType == RecordEventType.BATTERY_CHANGED) {
+            changes[record.id] = PrimaryChange(from = previous, to = current)
+        }
+        if (current != null) primary = current
+        if (record.eventType == RecordEventType.DISCONNECTED) primary = null
+    }
+    return changes
 }
 
 /**

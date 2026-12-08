@@ -157,8 +157,15 @@
     <string name="battery_part_case">充电仓</string>
     <string name="record_battery_part">%1$s %2$d%%</string>
     <string name="record_battery_part_step">%1$s %2$d%% → %3$d%% · 上一档持续 %4$s</string>
+    <string name="earbud_role_primary">主</string>
+    <string name="earbud_role_secondary">从</string>
+    <!-- 历史记录电量标签：左耳·主 -->
+    <string name="battery_part_with_role">%1$s·%2$s</string>
+    <!-- 读取状态里的单耳电量：85%（主） -->
+    <string name="dual_ear_level_with_role">%1$s（%2$s）</string>
+    <string name="record_primary_switch">主耳 %1$s → %2$s</string>
     <string name="dual_ear_title">读取左右耳电量</string>
-    <string name="dual_ear_hint">通过 SOUNDPEATS 私有协议每 10 秒读取一次左耳、右耳与充电仓电量，变化即记录。读取通道与 SOUNDPEATS App 互斥，测试时请先关闭 SOUNDPEATS App。</string>
+    <string name="dual_ear_hint">通过 SOUNDPEATS 私有协议每 10 秒读取一次左耳、右耳与充电仓电量，变化即记录。读取通道与 SOUNDPEATS App 互斥，测试时请先关闭 SOUNDPEATS App。耳机回复带主从信息时一并记录谁是主耳。</string>
     <string name="dual_ear_waiting_connection">设备连接后开始读取</string>
     <string name="dual_ear_connecting">正在连接读取通道…</string>
     <string name="dual_ear_waiting_reply">已连接，等待耳机回复…</string>

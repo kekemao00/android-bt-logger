@@ -65,6 +65,8 @@ import com.xingkeqi.btlogger.domain.history.groupHistory
 import com.xingkeqi.btlogger.service.earbud.EarbudLevels
 import com.xingkeqi.btlogger.service.earbud.EarbudReaderFailure
 import com.xingkeqi.btlogger.service.earbud.EarbudReaderStatus
+import com.xingkeqi.btlogger.service.earbud.EarbudRole
+import com.xingkeqi.btlogger.service.earbud.toEarbudRole
 import com.xingkeqi.btlogger.ui.components.BadgeType
 import com.xingkeqi.btlogger.ui.components.BatteryIndicator
 import com.xingkeqi.btlogger.ui.components.ConnectionStatusIndicator
@@ -409,11 +411,13 @@ private fun RecordMetricsRow(record: RecordInfo, recordedLabels: Boolean) {
             BatteryIndicator(level = level, label = stringResource(id = R.string.headset_battery_label))
         }
         listOf(
-            R.string.battery_channel_left to record.leftBatteryLevel,
-            R.string.battery_channel_right to record.rightBatteryLevel,
-            R.string.battery_part_case to record.caseBatteryLevel
-        ).forEach { (labelRes, value) ->
-            value.takeIf { it in 0..100 }?.let { level -> BatteryIndicator(level = level, label = stringResource(id = labelRes)) }
+            Triple(R.string.battery_channel_left, record.leftBatteryLevel, record.leftEarbudRole.toEarbudRole()),
+            Triple(R.string.battery_channel_right, record.rightBatteryLevel, record.rightEarbudRole.toEarbudRole()),
+            Triple(R.string.battery_part_case, record.caseBatteryLevel, null)
+        ).forEach { (labelRes, value, role) ->
+            value.takeIf { it in 0..100 }?.let { level ->
+                BatteryIndicator(level = level, label = partLabelWithRole(stringResource(id = labelRes), role))
+            }
         }
         WmChip(
             text = "${record.volume}%",
@@ -728,7 +732,11 @@ private fun batterySummary(record: RecordInfo, changes: RecordLevelChanges?): St
         Triple(R.string.battery_channel_right, right, changes?.right),
         Triple(R.string.battery_channel_headset, headset, changes?.headset)
     )
-    val steps = parts.mapNotNull { (labelRes, level, change) ->
+    // 主耳切换写在最前面：电量不变只换了主耳时，这就是这条记录写入的原因
+    val primarySwitch = changes?.primary?.let {
+        stringResource(id = R.string.record_primary_switch, stringResource(id = earLabelRes(it.from)), stringResource(id = earLabelRes(it.to)))
+    }
+    val steps = listOfNotNull(primarySwitch) + parts.mapNotNull { (labelRes, level, change) ->
         if (level == null || change == null) null else partStep(stringResource(id = labelRes), level, change)
     }
     if (steps.isNotEmpty()) return steps.joinToString("；")
@@ -737,6 +745,17 @@ private fun batterySummary(record: RecordInfo, changes: RecordLevelChanges?): St
         level?.let { stringResource(id = R.string.record_battery_part, stringResource(id = labelRes), it) }
     }.joinToString(" · ")
 }
+
+private fun earLabelRes(channel: BatteryChannel): Int =
+    if (channel == BatteryChannel.RIGHT) R.string.battery_channel_right else R.string.battery_channel_left
+
+/** “左耳·主”；不知道主从时只写“左耳” */
+@Composable
+private fun partLabelWithRole(label: String, role: EarbudRole?): String =
+    role?.let { stringResource(id = R.string.battery_part_with_role, label, stringResource(id = roleLabelRes(it))) } ?: label
+
+private fun roleLabelRes(role: EarbudRole): Int =
+    if (role == EarbudRole.PRIMARY) R.string.earbud_role_primary else R.string.earbud_role_secondary
 
 @Composable
 private fun partStep(label: String, level: Int, change: LevelChange): String =
@@ -802,8 +821,13 @@ private fun dualEarStatusText(status: EarbudReaderStatus?, isConnected: Boolean)
 @Composable
 private fun earbudLevelsText(levels: EarbudLevels, updatedAt: Long): String {
     val dash = stringResource(id = R.string.placeholder_dash)
-    val (left, right, case) = listOf(levels.left, levels.right, levels.case).map { level ->
-        level?.let { stringResource(id = R.string.battery_percent, it) } ?: dash
+    val (left, right, case) = listOf(
+        levels.left to levels.leftRole,
+        levels.right to levels.rightRole,
+        levels.case to null
+    ).map { (level, role) ->
+        val percent = level?.let { stringResource(id = R.string.battery_percent, it) } ?: return@map dash
+        role?.let { stringResource(id = R.string.dual_ear_level_with_role, percent, stringResource(id = roleLabelRes(it))) } ?: percent
     }
     return stringResource(id = R.string.dual_ear_levels, left, right, case, TimeUtils.millis2String(updatedAt, "HH:mm:ss"))
 }
