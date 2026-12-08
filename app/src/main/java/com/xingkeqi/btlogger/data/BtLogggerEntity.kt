@@ -12,6 +12,11 @@ const val CODEC_UNKNOWN = "未知"
 const val BLUETOOTH_VERSION_UNKNOWN = "未知"
 const val DEVICE_BATTERY_LEVEL_UNKNOWN = -1
 
+/** 左右耳主从，取值与测试固件电量回复里的主从字节一致；-1 表示未知（正式版固件不上报、该耳不在线或未开启读取） */
+const val EARBUD_ROLE_UNKNOWN = -1
+const val EARBUD_ROLE_SECONDARY = 0
+const val EARBUD_ROLE_PRIMARY = 1
+
 object RecordEventType {
     const val CONNECTED = "CONNECTED"
     const val DISCONNECTED = "DISCONNECTED"
@@ -61,6 +66,9 @@ data class RecordInfo(
     val leftBatteryLevel: Int = DEVICE_BATTERY_LEVEL_UNKNOWN,
     val rightBatteryLevel: Int = DEVICE_BATTERY_LEVEL_UNKNOWN,
     val caseBatteryLevel: Int = DEVICE_BATTERY_LEVEL_UNKNOWN,
+    // 左耳、右耳当时是主耳还是从耳（见 EARBUD_ROLE_*），只有测试固件上报
+    val leftEarbudRole: Int = EARBUD_ROLE_UNKNOWN,
+    val rightEarbudRole: Int = EARBUD_ROLE_UNKNOWN,
     val eventType: String = RecordEventType.CONNECTED,
     val phoneSupportedCodecs: String = CODEC_LIST_UNAVAILABLE,
     val negotiableCodecs: String = CODEC_LIST_UNAVAILABLE,
@@ -183,5 +191,15 @@ data class DeviceConnectionRecord(
     @ColumnInfo(name = "right_battery_level", defaultValue = "-1")
     val rightBatteryLevel: Int = DEVICE_BATTERY_LEVEL_UNKNOWN,
     @ColumnInfo(name = "case_battery_level", defaultValue = "-1")
-    val caseBatteryLevel: Int = DEVICE_BATTERY_LEVEL_UNKNOWN
+    val caseBatteryLevel: Int = DEVICE_BATTERY_LEVEL_UNKNOWN,
+    /**
+     * 左耳、右耳当时是主耳还是从耳，见 [EARBUD_ROLE_PRIMARY]。
+     *
+     * Why: 实测左右耳掉电差异较大，主耳负责与手机通信、耗电更多，分析时要知道哪段时间谁是主耳；
+     * 只有方案商的测试固件在电量回复里带这个信息，正式版固件与旧记录保持未知。8 → 9 迁移只需补列。
+     */
+    @ColumnInfo(name = "left_earbud_role", defaultValue = "-1")
+    val leftEarbudRole: Int = EARBUD_ROLE_UNKNOWN,
+    @ColumnInfo(name = "right_earbud_role", defaultValue = "-1")
+    val rightEarbudRole: Int = EARBUD_ROLE_UNKNOWN
 )

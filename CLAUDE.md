@@ -59,7 +59,7 @@ BtLoggerApp → DeviceListScreen / DeviceDetailScreen（无状态 Compose）
 | `data/RecordTimeline.kt` | 累计时长与统计（纯函数，有单测） |
 | `domain/history/*` | 历史记录展示分组：连续重复的连接/断开、短时间反复连断（连接抖动）合并为一行，组内保留原始记录（纯 Kotlin，有单测） |
 | `domain/battery/*` | 耳机电量按连接切分、掉电速率、多机对比、单调贝塞尔插值、左耳/右耳/系统上报按来源概览（纯 Kotlin，有单测） |
-| `service/earbud/*` | SOUNDPEATS 私有协议（SPP）读取左右耳与充电仓电量：帧编解码、轮询与退避重试（读取逻辑可注入通道，有单测）；读取通道与 SOUNDPEATS App 互斥，按设备开关 |
+| `service/earbud/*` | SOUNDPEATS 私有协议（SPP）读取左右耳与充电仓电量：帧编解码（兼容测试固件在左右耳电量回复后追加的主从字节）、轮询与退避重试（读取逻辑可注入通道，有单测）；读取通道与 SOUNDPEATS App 互斥，按设备开关 |
 | `domain/playback/*` / `service/playback/*` | 播放中断自动续播：判定纯逻辑、续播执行器（系统能力经 `MediaPlaybackControl` 注入，有单测）、媒体键与限时唤醒锁实现 |
 | `ui/components/BatteryLineChart.kt` | 电量曲线绘制与手势（吸附、拖动、缩放、双击还原） |
 | `utils/JxlUtils.kt` | Excel 导出 |

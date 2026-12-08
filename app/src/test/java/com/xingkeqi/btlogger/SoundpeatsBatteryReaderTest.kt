@@ -6,6 +6,7 @@ import com.xingkeqi.btlogger.service.earbud.EarbudReaderFailure
 import com.xingkeqi.btlogger.service.earbud.EarbudReaderStatus
 import com.xingkeqi.btlogger.service.earbud.EarbudReaderStatusStore
 import com.xingkeqi.btlogger.service.earbud.EarbudReaderTiming
+import com.xingkeqi.btlogger.service.earbud.EarbudRole
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsBatteryReader
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsProtocol
 import com.xingkeqi.btlogger.service.earbud.earbudRetryDelayMillis
@@ -74,6 +75,32 @@ class SoundpeatsBatteryReaderTest {
         assertEquals(EarbudLevels(left = 80, right = 90, case = 60), delivered.last())
         awaitUntil { (EarbudReaderStatusStore.statuses.value[ADDRESS_READ] as? EarbudReaderStatus.Reading)?.levels?.left == 80 }
         reader.stop(ADDRESS_READ)
+    }
+
+    @Test
+    fun reader_deliversPrimarySwitchEvenWhenLevelsStayTheSame() = runBlocking {
+        // 左耳为主耳；电量不变时只交付一次，主耳换到右耳后再交付一次
+        // 耳机回复在读取线程上生成，测试线程会改它
+        val roles = java.util.concurrent.ConcurrentHashMap(mapOf(LEFT to SoundpeatsProtocol.ROLE_PRIMARY, RIGHT to SoundpeatsProtocol.ROLE_SECONDARY))
+        val link = FakeLink { command ->
+            when (command) {
+                LEFT, RIGHT -> reply(command, 80, roles.getValue(command))
+                else -> reply(command, 60)
+            }
+        }
+        val reader = reader()
+
+        reader.start(ADDRESS_ROLE) { link }
+        awaitUntil { delivered.size == 1 }
+        assertEquals(EarbudLevels(80, 80, 60, leftRole = EarbudRole.PRIMARY, rightRole = EarbudRole.SECONDARY), delivered.single())
+        awaitUntil { link.commands.count { it == LEFT } >= 3 }
+        assertEquals(1, delivered.size)
+
+        roles[LEFT] = SoundpeatsProtocol.ROLE_SECONDARY
+        roles[RIGHT] = SoundpeatsProtocol.ROLE_PRIMARY
+        awaitUntil { delivered.last().rightRole == EarbudRole.PRIMARY && delivered.last().leftRole == EarbudRole.SECONDARY }
+        assertEquals(80, delivered.last().left)
+        reader.stop(ADDRESS_ROLE)
     }
 
     @Test
@@ -177,11 +204,14 @@ class SoundpeatsBatteryReaderTest {
         }
     }
 
-    /** 电量回复：`FF 04 00 02 00 0A 83 xx [状态][百分比]` */
-    private fun reply(command: Int, level: Int): ByteArray? {
+    /**
+     * 电量回复：`FF 04 00 02 00 0A 83 xx [状态][百分比]`；带 [role] 时按测试固件追加主从字节，长度为 3
+     */
+    private fun reply(command: Int, level: Int, role: Int? = null): ByteArray? {
         if (command == SoundpeatsProtocol.CMD_FIRMWARE_VERSION) return null
         val opcode = command or 0x8000
-        return byteArrayOf(0xFF.toByte(), 0x04, 0x00, 0x02, 0x00, 0x0A, (opcode shr 8).toByte(), opcode.toByte(), 0x00, level.toByte())
+        val payload = listOfNotNull(0x00, level, role).map(Int::toByte).toByteArray()
+        return byteArrayOf(0xFF.toByte(), 0x04, 0x00, payload.size.toByte(), 0x00, 0x0A, (opcode shr 8).toByte(), opcode.toByte()) + payload
     }
 
     /**
@@ -246,6 +276,7 @@ class SoundpeatsBatteryReaderTest {
         const val ADDRESS_STOP = "00:00:00:00:00:05"
         const val ADDRESS_TWICE = "00:00:00:00:00:06"
         const val ADDRESS_RETRACT = "00:00:00:00:00:07"
+        const val ADDRESS_ROLE = "00:00:00:00:00:08"
     }
 
     @Test

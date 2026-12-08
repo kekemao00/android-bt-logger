@@ -3,6 +3,7 @@ package com.xingkeqi.btlogger
 import com.xingkeqi.btlogger.service.earbud.BatteryReply
 import com.xingkeqi.btlogger.service.earbud.EarbudLevels
 import com.xingkeqi.btlogger.service.earbud.EarbudPart
+import com.xingkeqi.btlogger.service.earbud.EarbudRole
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsFrame
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsFrameParser
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsProtocol
@@ -145,6 +146,75 @@ class SoundpeatsProtocolTest {
 
         assertEquals(listOf(BatteryReply(EarbudPart.LEFT, 80), BatteryReply(EarbudPart.RIGHT, 70)), parseAll(zeroLeft + zeroRight))
         assertEquals(listOf(BatteryReply(EarbudPart.LEFT, 80)), parseAll(zeroLeft))
+    }
+
+    /** 测试固件的电量回复：`FF 04 00 03 00 0A 83 xx [状态][百分比][主从]` */
+    private fun roleReply(commandLow: Int, level: Int, role: Int) =
+        bytes(0xFF, 0x04, 0x00, 0x03, 0x00, 0x0A, 0x83, commandLow, 0x00, level, role)
+
+    @Test
+    fun parseBatteryReply_readsPrimaryAndSecondaryFromTestFirmware() {
+        // 与发给方案商的示例字节一致
+        val primary = bytes(0xFF, 0x04, 0x00, 0x03, 0x00, 0x0A, 0x83, 0x06, 0x00, 0x64, 0x01)
+        val secondary = bytes(0xFF, 0x04, 0x00, 0x03, 0x00, 0x0A, 0x83, 0x06, 0x00, 0x64, 0x00)
+
+        assertEquals(listOf(BatteryReply(EarbudPart.LEFT, 100, EarbudRole.PRIMARY)), parseAll(primary))
+        assertEquals(listOf(BatteryReply(EarbudPart.LEFT, 100, EarbudRole.SECONDARY)), parseAll(secondary))
+        assertEquals(listOf(BatteryReply(EarbudPart.RIGHT, 72, EarbudRole.SECONDARY)), parseAll(roleReply(0x07, 72, 0x00)))
+    }
+
+    @Test
+    fun parseBatteryReply_leavesRoleUnknownForOriginalFormat() {
+        assertEquals(listOf(BatteryReply(EarbudPart.LEFT, 100, role = null)), parseAll(bytes(0xFF, 0x04, 0x00, 0x02, 0x00, 0x0A, 0x83, 0x06, 0x00, 0x64)))
+    }
+
+    @Test
+    fun parseBatteryReply_treatsUnexpectedRoleOrOfflineEarAsUnknownRole() {
+        assertEquals(listOf(BatteryReply(EarbudPart.LEFT, 80, role = null)), parseAll(roleReply(0x06, 80, 0x02)))
+        // 放回充电仓（电量 0）时主从没有意义
+        assertEquals(listOf(BatteryReply(EarbudPart.RIGHT, null, role = null)), parseAll(roleReply(0x07, 0, 0x01)))
+    }
+
+    @Test
+    fun parser_handlesMixedFormatsAndSplitReads() {
+        val parser = SoundpeatsFrameParser()
+        val stream = roleReply(0x06, 85, 0x01) + reply(0x07, 90) + roleReply(0x07, 88, 0x00) + reply(0x23, 60)
+        // 任意位置切开，回复都不能丢或错位
+        val chunks = listOf(stream.copyOfRange(0, 10), stream.copyOfRange(10, 15), stream.copyOfRange(15, stream.size))
+
+        assertEquals(
+            listOf(
+                BatteryReply(EarbudPart.LEFT, 85, EarbudRole.PRIMARY),
+                BatteryReply(EarbudPart.RIGHT, 90),
+                BatteryReply(EarbudPart.RIGHT, 88, EarbudRole.SECONDARY),
+                BatteryReply(EarbudPart.CASE, 60)
+            ),
+            chunks.flatMap { parser.feed(it) }.mapNotNull(SoundpeatsProtocol::parseBatteryReply)
+        )
+    }
+
+    @Test
+    fun parseBatteryReply_keepsCaseRuleWhenEarRepliesCarryRole() {
+        // 主从只加在左右耳回复上；充电仓若也多一字节，仍按原规则视为无效
+        val longCase = bytes(0xFF, 0x04, 0x00, 0x03, 0x00, 0x0A, 0x83, 0x23, 0x00, 0x3C, 0x01)
+
+        assertEquals(listOf(BatteryReply(EarbudPart.CASE, null)), parseAll(longCase))
+    }
+
+    @Test
+    fun earbudLevels_tracksRolePerEar() {
+        val levels = EarbudLevels.UNKNOWN
+            .with(BatteryReply(EarbudPart.LEFT, 80, EarbudRole.PRIMARY))
+            .with(BatteryReply(EarbudPart.RIGHT, 70, EarbudRole.SECONDARY))
+        val swapped = levels
+            .with(BatteryReply(EarbudPart.LEFT, 80, EarbudRole.SECONDARY))
+            .with(BatteryReply(EarbudPart.RIGHT, 70, EarbudRole.PRIMARY))
+
+        assertEquals(EarbudLevels(left = 80, right = 70, leftRole = EarbudRole.PRIMARY, rightRole = EarbudRole.SECONDARY), levels)
+        // 电量不变、主耳换了一只也算变化
+        assertTrue(swapped != levels)
+        // 左耳放回充电仓：电量与主从一起清掉
+        assertEquals(EarbudLevels(right = 70, rightRole = EarbudRole.PRIMARY), swapped.with(BatteryReply(EarbudPart.LEFT, null)))
     }
 
     @Test

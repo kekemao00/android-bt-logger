@@ -1,12 +1,19 @@
 package com.xingkeqi.btlogger
 
 import com.xingkeqi.btlogger.data.DEVICE_BATTERY_LEVEL_UNKNOWN
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
+import com.xingkeqi.btlogger.data.EARBUD_ROLE_UNKNOWN
 import com.xingkeqi.btlogger.data.LevelChange
+import com.xingkeqi.btlogger.data.PrimaryChange
 import com.xingkeqi.btlogger.data.RecordEventType
 import com.xingkeqi.btlogger.data.RecordInfo
 import com.xingkeqi.btlogger.data.RecordLevelChanges
+import com.xingkeqi.btlogger.data.primaryEar
 import com.xingkeqi.btlogger.data.recordLevelChanges
+import com.xingkeqi.btlogger.domain.battery.BatteryChannel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BatteryRecordsTest {
@@ -100,5 +107,67 @@ class BatteryRecordsTest {
             mapOf(5 to RecordLevelChanges(left = LevelChange(previousLevel = 100, heldMillis = 10 * minute))),
             recordLevelChanges(records)
         )
+    }
+
+    /** 左右耳都在、电量都是 80%，[primary] 为主耳（"L"/"R"），null 表示回复不带主从 */
+    private fun roleRecord(id: Int, at: Long, primary: String?, event: String = RecordEventType.BATTERY_CHANGED) =
+        record(id, at, event, 80, left = 80, right = 80).copy(
+            leftEarbudRole = roleOf(primary, "L"),
+            rightEarbudRole = roleOf(primary, "R")
+        )
+
+    private fun roleOf(primary: String?, ear: String) = when (primary) {
+        null -> EARBUD_ROLE_UNKNOWN
+        ear -> EARBUD_ROLE_PRIMARY
+        else -> EARBUD_ROLE_SECONDARY
+    }
+
+    @Test
+    fun recordLevelChanges_reportsPrimarySwitchWithinAConnection() {
+        val records = listOf(
+            record(1, 0, RecordEventType.CONNECTED, 80),
+            roleRecord(2, 1, "L"),
+            roleRecord(3, 10, "R"),
+            // 读取通道断开期间不知道主从：不清空上一次的主耳，重连后仍是右耳就不算切换
+            roleRecord(4, 20, null),
+            roleRecord(5, 25, "R"),
+            roleRecord(6, 30, "L"),
+            roleRecord(7, 40, "L", RecordEventType.DISCONNECTED),
+            // 下一次连接重新开始，不与上一次连接的主耳比较
+            record(8, 100, RecordEventType.CONNECTED, 80),
+            roleRecord(9, 101, "R")
+        ).shuffled(java.util.Random(3))
+
+        assertEquals(
+            mapOf(
+                3 to RecordLevelChanges(primary = PrimaryChange(from = BatteryChannel.LEFT, to = BatteryChannel.RIGHT)),
+                6 to RecordLevelChanges(primary = PrimaryChange(from = BatteryChannel.RIGHT, to = BatteryChannel.LEFT))
+            ),
+            recordLevelChanges(records)
+        )
+    }
+
+    @Test
+    fun recordLevelChanges_keepsOriginalFormatWithoutPrimaryChanges() {
+        val records = listOf(
+            record(1, 0, RecordEventType.CONNECTED, 80),
+            roleRecord(2, 1, null),
+            record(3, 10, RecordEventType.BATTERY_CHANGED, 80, left = 70, right = 80)
+        )
+
+        assertEquals(
+            mapOf(3 to RecordLevelChanges(left = LevelChange(previousLevel = 80, heldMillis = 9 * minute))),
+            recordLevelChanges(records)
+        )
+    }
+
+    @Test
+    fun primaryEar_requiresExactlyOnePrimary() {
+        assertEquals(BatteryChannel.LEFT, roleRecord(1, 0, "L").primaryEar())
+        assertEquals(BatteryChannel.RIGHT, roleRecord(1, 0, "R").primaryEar())
+        assertNull(roleRecord(1, 0, null).primaryEar())
+        assertNull(roleRecord(1, 0, "L").copy(rightEarbudRole = EARBUD_ROLE_PRIMARY).primaryEar())
+        // 右耳放回充电仓，只剩左耳报从耳
+        assertNull(roleRecord(1, 0, "R").copy(rightEarbudRole = EARBUD_ROLE_UNKNOWN).primaryEar())
     }
 }

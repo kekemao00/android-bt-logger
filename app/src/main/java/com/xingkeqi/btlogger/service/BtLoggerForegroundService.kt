@@ -42,6 +42,8 @@ import com.xingkeqi.btlogger.service.earbud.EarbudReaderStatusStore
 import com.xingkeqi.btlogger.service.earbud.RfcommEarbudLink
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsBatteryReader
 import com.xingkeqi.btlogger.service.earbud.SoundpeatsProtocol
+import com.xingkeqi.btlogger.service.earbud.toEarbudRole
+import com.xingkeqi.btlogger.service.earbud.toRoleCode
 import com.xingkeqi.btlogger.service.playback.AndroidMediaPlaybackControl
 import com.xingkeqi.btlogger.service.playback.PlaybackAutoResumer
 import com.xingkeqi.btlogger.utils.ACTION_BLUETOOTH_DEVICE_BATTERY_LEVEL_CHANGED
@@ -416,7 +418,9 @@ class BtLoggerForegroundService : Service() {
             activeCodec = codecSnapshot.activeCodec,
             leftBatteryLevel = earbudLevels.left.orUnknown(),
             rightBatteryLevel = earbudLevels.right.orUnknown(),
-            caseBatteryLevel = earbudLevels.case.orUnknown()
+            caseBatteryLevel = earbudLevels.case.orUnknown(),
+            leftEarbudRole = earbudLevels.leftRole.toRoleCode(),
+            rightEarbudRole = earbudLevels.rightRole.toRoleCode()
         )
         val device = buildDevice(deviceState, codecSnapshot)
 
@@ -716,7 +720,9 @@ class BtLoggerForegroundService : Service() {
                     activeCodec = resolvedSnapshot.activeCodec,
                     leftBatteryLevel = earbudLevels.left.orUnknown(),
                     rightBatteryLevel = earbudLevels.right.orUnknown(),
-                    caseBatteryLevel = earbudLevels.case.orUnknown()
+                    caseBatteryLevel = earbudLevels.case.orUnknown(),
+                    leftEarbudRole = earbudLevels.leftRole.toRoleCode(),
+                    rightEarbudRole = earbudLevels.rightRole.toRoleCode()
                 )
 
                 Log.i(
@@ -895,7 +901,9 @@ class BtLoggerForegroundService : Service() {
             activeCodec = codecSnapshot.activeCodec,
             leftBatteryLevel = earbudLevels.left.orUnknown(),
             rightBatteryLevel = earbudLevels.right.orUnknown(),
-            caseBatteryLevel = earbudLevels.case.orUnknown()
+            caseBatteryLevel = earbudLevels.case.orUnknown(),
+            leftEarbudRole = earbudLevels.leftRole.toRoleCode(),
+            rightEarbudRole = earbudLevels.rightRole.toRoleCode()
         )
 
         Log.i(
@@ -1603,7 +1611,10 @@ private fun Int?.orUnknown(): Int = this ?: DEVICE_BATTERY_LEVEL_UNKNOWN
 private fun DeviceConnectionRecord.toEarbudLevels(): EarbudLevels = EarbudLevels(
     left = leftBatteryLevel.takeIf { it in 1..100 },
     right = rightBatteryLevel.takeIf { it in 1..100 },
-    case = caseBatteryLevel.takeIf { it in 1..100 }
+    case = caseBatteryLevel.takeIf { it in 1..100 },
+    // 主从也要还原：服务重建后读到与库里相同的电量与主从时不再重复记录
+    leftRole = leftEarbudRole.toEarbudRole(),
+    rightRole = rightEarbudRole.toEarbudRole()
 )
 
 /** 系统转发 HFP 厂商事件时附带的类别，见 `HeadsetStateMachine.broadcastVendorSpecificEventIntent` */
