@@ -10,6 +10,10 @@ package com.xingkeqi.btlogger.service.earbud
  * - 回复的指令是请求指令最高位置 1（0x0306 → 0x8306）；
  * - 电量回复 payload 为 `[状态][百分比]`，App 只读百分比、原样显示，充电仓回复还要求 payload 恰好 2 字节；
  * - 百分比为 0 时 App 视为该部分不在线（耳机放回充电仓或未连接），不显示。
+ *
+ * 主从字节：实测左右耳掉电差异较大，方案商的测试固件在左/右耳电量回复末尾追加 1 字节说明这只耳机当前是主耳还是从耳，
+ * payload 变为 `[状态][百分比][主从]`（`0x00` 从耳、`0x01` 主耳），如左耳 100% 主耳 `FF 04 00 03 00 0A 83 06 00 64 01`。
+ * 用哪种格式由耳机固件决定，正式版固件会去掉这个字节，因此两种都要支持：没有这个字节时主从为未知，其余规则不变。
  */
 object SoundpeatsProtocol {
 
@@ -22,6 +26,11 @@ object SoundpeatsProtocol {
 
     /** 读取固件版本；App 建立通道后先发这一条作为握手，再查询电量 */
     const val CMD_FIRMWARE_VERSION = 0x0309
+
+    /** 左/右耳电量回复第 3 个 payload 字节（测试固件才有）的取值 */
+    const val ROLE_SECONDARY = 0x00
+    const val ROLE_PRIMARY = 0x01
+    private const val ROLE_INDEX = 2
 
     /** 帧头 8 字节：起始、版本、标记、长度、厂商 ID（2 字节）、指令（2 字节） */
     internal const val HEADER_SIZE = 8
@@ -58,7 +67,7 @@ object SoundpeatsProtocol {
     private val EXCLUDED_NAME_MARKERS = listOf("QCY", "Capsule3")
 
     /**
-     * 解析电量回复。
+     * 解析电量回复，兼容带与不带主从字节的两种格式。
      *
      * @return 不是电量回复时为 null；是电量回复但数值无效或为 0（该部分不在线）时 [BatteryReply.level] 为 null
      */
@@ -67,19 +76,33 @@ object SoundpeatsProtocol {
             ?: return null
         val payload = frame.payload
         val raw = if (part == EarbudPart.CASE && payload.size != 2) null else payload.getOrNull(1)?.toInt()?.and(0xFF)
-        return BatteryReply(part = part, level = raw?.takeIf { it in 1..100 })
+        val level = raw?.takeIf { it in 1..100 }
+        // 主从只出现在左右耳回复里；该耳不在线时主从没有意义，一并视为未知
+        val role = if (part == EarbudPart.CASE || level == null) null else roleOf(payload.getOrNull(ROLE_INDEX))
+        return BatteryReply(part = part, level = level, role = role)
+    }
+
+    /** 不认识的取值按未知处理，不猜测 */
+    private fun roleOf(byte: Byte?): EarbudRole? = when (byte?.toInt()?.and(0xFF)) {
+        ROLE_PRIMARY -> EarbudRole.PRIMARY
+        ROLE_SECONDARY -> EarbudRole.SECONDARY
+        else -> null
     }
 }
 
 /** 电量所属部位 */
 enum class EarbudPart { LEFT, RIGHT, CASE }
 
+/** 这只耳机当前是主耳还是从耳；系统蓝牙（HFP）上报的是主耳的电量 */
+enum class EarbudRole { PRIMARY, SECONDARY }
+
 /**
  * 一条电量回复。
  *
  * @param level 1..100；null 表示该部分不在线或上报无效
+ * @param role 主从；回复不带主从字节（正式版固件）、该部分不在线或是充电仓时为 null
  */
-data class BatteryReply(val part: EarbudPart, val level: Int?)
+data class BatteryReply(val part: EarbudPart, val level: Int?, val role: EarbudRole? = null)
 
 /**
  * 一帧完整数据。payload 用 List 保存，便于比较与测试。
@@ -192,15 +215,24 @@ class SoundpeatsFrameParser(private val maxBufferBytes: Int = DEFAULT_MAX_BUFFER
 }
 
 /**
- * 左耳、右耳与充电仓电量；null 表示未知（未读到、该部分不在线或未开启读取）。
+ * 左耳、右耳与充电仓电量，以及左右耳的主从；null 表示未知（未读到、该部分不在线或未开启读取）。
+ *
+ * 主从参与相等比较：电量没变、只是主耳换了一只，也算一次变化，会写一条记录。
  */
-data class EarbudLevels(val left: Int? = null, val right: Int? = null, val case: Int? = null) {
+data class EarbudLevels(
+    val left: Int? = null,
+    val right: Int? = null,
+    val case: Int? = null,
+    val leftRole: EarbudRole? = null,
+    val rightRole: EarbudRole? = null
+) {
 
+    /** 只看电量：主从离不开电量，没有任何电量时主从也没有意义 */
     val isEmpty: Boolean get() = left == null && right == null && case == null
 
     fun with(reply: BatteryReply): EarbudLevels = when (reply.part) {
-        EarbudPart.LEFT -> copy(left = reply.level)
-        EarbudPart.RIGHT -> copy(right = reply.level)
+        EarbudPart.LEFT -> copy(left = reply.level, leftRole = reply.role)
+        EarbudPart.RIGHT -> copy(right = reply.level, rightRole = reply.role)
         EarbudPart.CASE -> copy(case = reply.level)
     }
 

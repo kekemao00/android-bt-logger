@@ -52,10 +52,10 @@ data class EarbudReaderTiming(
  * - 通道与 SOUNDPEATS App 使用同一个串口服务，同一时间通常只有一方能连上，连不上时按退避间隔重试，
  *   不影响连接、编解码与系统电量的记录；
  * - 轮询间隔比 App 长，请求更少，对续航测试本身的影响更小；
- * - 只把变化交给 [onLevels]，落库仍由前台服务按“变化即记录”处理；
+ * - 只把变化交给 [onLevels]（电量不变、只是主耳换了一只也算变化），落库仍由前台服务按“变化即记录”处理；
  * - 通道如何建立由调用方传入（真机为 RFCOMM，见 [RfcommEarbudLink]），读取逻辑因此可以在 JVM 上单测。
  *
- * @param onLevels 某一部位的电量变化时调用，observedAt 为这一轮首个回复到达的时间；
+ * @param onLevels 某一部位的电量或左右耳主从变化时调用，observedAt 为这一轮首个回复到达的时间；
  *   通道结束（断开、不回应）后以 [EarbudLevels.UNKNOWN] 再调用一次，表示不再知道当前电量
  */
 class SoundpeatsBatteryReader(
