@@ -5,7 +5,9 @@ import com.xingkeqi.btlogger.domain.battery.availableChannels
 import com.xingkeqi.btlogger.domain.battery.computeDrainStats
 import com.xingkeqi.btlogger.domain.battery.forChannel
 import com.xingkeqi.btlogger.domain.battery.levelOf
+import com.xingkeqi.btlogger.domain.battery.masterEarsOf
 import com.xingkeqi.btlogger.domain.battery.splitBatterySessions
+import com.xingkeqi.btlogger.domain.battery.withMasterLevel
 import kotlin.math.roundToLong
 
 /**
@@ -14,11 +16,19 @@ import kotlin.math.roundToLong
  * 数值列保持为数字（而不是带单位的文本），测试同事可以直接在 Excel 里排序、求平均或画图。
  *
  * @param channel 电量来源；有左右耳数据的连接按左耳、右耳、系统上报各占一行
+ * @param primaryEars 系统上报这段跟过的主耳，按先后顺序去重（如两只耳机半路换主耳则为 [左耳, 右耳]）；
+ *   左耳、右耳两行没有这项
+ * @param durationMinutes 这个来源自己的首末电量记录之间的时长，不是整次连接的时长：
+ *   一只耳先没电时，它的记录会比连接提前结束
+ * @param rateStartAt 测速区间起点，与起始/结束电量一起说明“满电续航”是按哪一段算的
+ * @param rateDrop 测速区间内的净下降；换主耳、回充后的那一段不与它相加
+ * @param rateWindowMinutes 测速区间时长
  */
 data class BatterySessionRow(
     val name: String,
     val mac: String,
     val channel: BatteryChannel,
+    val primaryEars: List<BatteryChannel>,
     val connectedAt: Long,
     val endedAt: Long,
     val ended: Boolean,
@@ -28,13 +38,18 @@ data class BatterySessionRow(
     val consumed: Int?,
     val ratePerHour: Double?,
     val fullRuntimeHours: Double?,
-    val sampleCount: Int
+    val sampleCount: Int,
+    val rateStartAt: Long?,
+    val rateEndAt: Long?,
+    val rateDrop: Int?,
+    val rateWindowMinutes: Double?
 )
 
 /**
  * 导出“耳机电量明细”表的一行：一条带电量的记录。
  *
- * @param level 系统上报的耳机电量；只有左右耳电量的记录为 null
+ * @param level 系统上报的耳机电量，保持原始值（与“连接记录”一致）；主耳切换、上报停更可以在这里直接看到
+ * @param primaryEar 这条记录的系统上报跟的是哪只耳朵；“电量统计”里的系统上报按这只耳朵取值
  */
 data class HeadsetSampleRow(
     val name: String,
@@ -47,7 +62,8 @@ data class HeadsetSampleRow(
     val isPlaying: Boolean,
     val leftLevel: Int? = null,
     val rightLevel: Int? = null,
-    val caseLevel: Int? = null
+    val caseLevel: Int? = null,
+    val primaryEar: BatteryChannel? = null
 )
 
 data class BatteryExport(
@@ -60,6 +76,9 @@ data class BatteryExport(
  *
  * 统计按来源分行：每个来源单独切分测速，互不影响；连接与断开对所有来源相同，各来源的连接边界一致。
  *
+ * 系统上报只跟主耳：主耳换人后系统上报会从一只耳的低电量跳到另一只的较高电量，
+ * 不先归一到主耳就会把两只耳机的消耗加在一起（实测累计消耗 116%、满电续航短 1.5 小时）。
+ *
  * @param records 任意顺序，可包含多台设备
  * @param now 导出时间；仍在连接中的那一段以它为结束时间
  */
@@ -69,11 +88,17 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
     records.groupBy { it.mac }.forEach { (mac, deviceRecords) ->
         val ordered = deviceRecords.sortedWith(compareBy<RecordInfo> { it.timestamp }.thenBy { it.id })
         val name = ordered.last().name
-        val readings = ordered.map { it.toBatteryReading() }
+        val rawReadings = ordered.map { it.toBatteryReading() }
+        // 主耳逐条推断一次，三处共用：系统上报取值、统计行的主耳、明细行的主耳
+        val masters = masterEarsOf(rawReadings)
+        // 明细表保留原始系统上报值（与“连接记录”一致），只补上主耳；统计才换成主耳的电量
+        val readings = rawReadings.mapIndexed { index, reading -> reading.copy(primaryEar = masters[index]) }
+        val headsetReadings = readings.map { it.withMasterLevel(it.primaryEar) }
         // 统计行按“系统上报、左耳、右耳”的顺序，与只有系统电量的旧导出保持一致的首行
-        val channels = availableChannels(readings).sortedBy { it != BatteryChannel.HEADSET }
+        val channels = availableChannels(rawReadings).sortedBy { it != BatteryChannel.HEADSET }
         val perChannel = channels.associateWith { channel ->
-            splitBatterySessions(readings.map { it.forChannel(channel) }, now)
+            val channelReadings = if (channel == BatteryChannel.HEADSET) headsetReadings else readings
+            splitBatterySessions(channelReadings.map { it.forChannel(channel) }, now)
         }
         val baseSessions = splitBatterySessions(readings, now)
         baseSessions.forEachIndexed { index, session ->
@@ -85,16 +110,26 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
                     name = name,
                     mac = mac,
                     channel = channel,
+                    // 只有系统上报一行有主耳：左耳、右耳本来就是它自己
+                    primaryEars = channelSession.masterEars.takeIf { channel == BatteryChannel.HEADSET }.orEmpty(),
                     connectedAt = channelSession.connectedAt,
                     endedAt = channelSession.endTime,
                     ended = channelSession.ended,
-                    durationMinutes = minutes(channelSession.endTime - channelSession.connectedAt),
+                    // 这个来源自己的首末电量记录，而不是整次连接：一只耳先没电时它的记录提前结束
+                    durationMinutes = minutes(
+                        (channelSession.headset.last().timestamp - channelSession.headset.first().timestamp)
+                            .coerceAtLeast(0L)
+                    ),
                     startLevel = stats?.startLevel,
                     endLevel = stats?.endLevel,
                     consumed = stats?.consumed,
                     ratePerHour = stats?.ratePerHour?.let(::oneDecimal),
                     fullRuntimeHours = stats?.estimatedFullRuntimeMillis?.let { oneDecimal(it / HOUR_MILLIS) },
-                    sampleCount = channelSession.headset.size
+                    sampleCount = channelSession.headset.size,
+                    rateStartAt = stats?.rateStartTime,
+                    rateEndAt = stats?.rateEndTime,
+                    rateDrop = stats?.rateDrop,
+                    rateWindowMinutes = stats?.let { minutes(it.rateWindowMillis) }
                 )
             }
             session.readings.forEach { reading ->
@@ -111,7 +146,8 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
                     isPlaying = reading.isPlaying,
                     leftLevel = levels[BatteryChannel.LEFT],
                     rightLevel = levels[BatteryChannel.RIGHT],
-                    caseLevel = reading.caseLevel
+                    caseLevel = reading.caseLevel,
+                    primaryEar = reading.primaryEar
                 )
             }
         }

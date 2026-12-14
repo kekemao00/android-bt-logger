@@ -8,6 +8,7 @@ import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
 import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
 import com.xingkeqi.btlogger.data.EXPORT_ROLE_PRIMARY
 import com.xingkeqi.btlogger.data.EXPORT_ROLE_SECONDARY
+import com.xingkeqi.btlogger.data.BatterySessionRow
 import com.xingkeqi.btlogger.data.RecordEventType
 import com.xingkeqi.btlogger.data.RecordInfo
 import com.xingkeqi.btlogger.data.buildBatteryExport
@@ -33,14 +34,23 @@ private val EXPORT_HEADERS = listOf(
     "手机支持编解码", "双方可用编解码", "当前使用编解码"
 )
 
+/**
+ * 电量统计的列。
+ *
+ * Why 这几列：测试同事会用“耳机电量明细”自己手算满电续航，查对不上时先看三件事——
+ * 系统上报跟的是哪只耳（换过主耳的这一列会出现“左耳→右耳”）、测速区间是从第几分钟算到第几分钟、
+ * 区间内掉了几个点。连接时长改成该来源自己的首末点，避免一只耳提前没电时被整次连接的时长误导。
+ */
 private val BATTERY_SESSION_HEADERS = listOf(
-    "设备名称", "蓝牙地址", "电量来源", "连接时间", "结束时间", "状态", "时长(分钟)",
-    "起始电量(%)", "结束电量(%)", "累计消耗(%)", "平均掉电(%/小时)", "满电续航(小时)", "电量记录数"
+    "设备名称", "蓝牙地址", "电量来源", "主耳", "连接时间", "结束时间", "状态", "连接时长(分钟)",
+    "起始电量(%)", "结束电量(%)", "累计消耗(%)", "平均掉电(%/小时)", "满电续航(小时)", "电量记录数",
+    "测速区间开始", "测速区间结束", "测速区间(分钟)", "区间净降(%)"
 )
 
 private val HEADSET_SAMPLE_HEADERS = listOf(
     "设备名称", "蓝牙地址", "连接时间", "记录时间", "连接后(分钟)",
-    "耳机电量(%)", "左耳电量(%)", "右耳电量(%)", "充电仓电量(%)", "媒体音量(%)", "正在播放"
+    "耳机电量(%)", "左耳电量(%)", "右耳电量(%)", "充电仓电量(%)", "媒体音量(%)", "正在播放",
+    "主耳"
 )
 
 private const val RECORD_SHEET_NAME = "连接记录"
@@ -119,6 +129,7 @@ fun saveDataToSheet(
                     text(row.name),
                     text(row.mac),
                     text(channelLabel(row.channel)),
+                    text(primaryEarLabel(row)),
                     text(TimeUtils.millis2String(row.connectedAt)),
                     text(TimeUtils.millis2String(row.endedAt)),
                     text(if (row.ended) "已断开" else "连接中"),
@@ -128,7 +139,11 @@ fun saveDataToSheet(
                     num(row.consumed),
                     num(row.ratePerHour),
                     num(row.fullRuntimeHours),
-                    num(row.sampleCount)
+                    num(row.sampleCount),
+                    row.rateStartAt?.let { text(TimeUtils.millis2String(it)) },
+                    row.rateEndAt?.let { text(TimeUtils.millis2String(it)) },
+                    num(row.rateWindowMinutes),
+                    num(row.rateDrop)
                 )
             }
             val sampleRows = battery.samples.map { row ->
@@ -143,7 +158,8 @@ fun saveDataToSheet(
                     num(row.rightLevel),
                     num(row.caseLevel),
                     num(row.volume),
-                    text(if (row.isPlaying) "是" else "否")
+                    text(if (row.isPlaying) "是" else "否"),
+                    text(row.primaryEar?.let(::earLabel).orEmpty())
                 )
             }
             workbook.writeTable(BATTERY_SESSION_SHEET_NAME, BATTERY_SESSION_HEADERS, sessionRows, maxRowsPerSheet)
@@ -248,6 +264,19 @@ private fun channelLabel(channel: BatteryChannel): String = when (channel) {
     BatteryChannel.LEFT -> "左耳"
     BatteryChannel.RIGHT -> "右耳"
 }
+
+private fun earLabel(channel: BatteryChannel): String = when (channel) {
+    BatteryChannel.LEFT -> "左耳"
+    BatteryChannel.RIGHT -> "右耳"
+    BatteryChannel.HEADSET -> ""
+}
+
+/**
+ * 统计行的“主耳”：只有系统上报这一行有；换过主耳时按先后写出（“左耳→右耳”），
+ * 让测试同事知道这一行的速率为什么与手算的不同。
+ */
+private fun primaryEarLabel(row: BatterySessionRow): String =
+    if (row.channel != BatteryChannel.HEADSET) "" else row.primaryEars.joinToString("→") { earLabel(it) }
 
 private fun getRecordEventLabel(record: RecordInfo): String {
     return when (record.eventType) {

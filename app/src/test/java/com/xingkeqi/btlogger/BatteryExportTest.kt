@@ -79,8 +79,12 @@ class BatteryExportTest {
                 workbook.sheetNames.toList()
             )
             val stats = workbook.getSheet("电量统计")
-            assertEquals("系统上报", stats.getCell(2, 1).contents)
-            assertEquals("20", stats.getCell(10, 1).contents)
+            val headers = (0 until stats.columns).map { stats.getCell(it, 0).contents }
+            assertEquals("系统上报", stats.getCell(headers.indexOf("电量来源"), 1).contents)
+            assertEquals("20", stats.getCell(headers.indexOf("累计消耗(%)"), 1).contents)
+            assertEquals("20", stats.getCell(headers.indexOf("平均掉电(%/小时)"), 1).contents)
+            // 测速区间写进表里，手算时能直接对上：100%（连接时）→ 80%（60 分）
+            assertEquals("60", stats.getCell(headers.indexOf("测速区间(分钟)"), 1).contents)
         } finally {
             workbook.close()
         }
@@ -121,7 +125,8 @@ class BatteryExportTest {
         val export = buildBatteryExport(earbudRecords)
 
         assertEquals(listOf(BatteryChannel.HEADSET, BatteryChannel.LEFT, BatteryChannel.RIGHT), export.sessions.map { it.channel })
-        assertEquals(listOf(15.0, 15.0, 10.0), export.sessions.map { it.ratePerHour })
+        // 都是从满电开始，满电保持段计入；左耳 100%（1 分）→ 90%（40 分），右耳 100%（1 分）→ 90%（60 分）
+        assertEquals(listOf(15.0, 15.4, 10.2), export.sessions.map { it.ratePerHour })
         assertEquals(listOf(7, 6, 6), export.sessions.map { it.sampleCount })
 
         val first = export.samples.first()
@@ -131,6 +136,40 @@ class BatteryExportTest {
         assertEquals(listOf(100, 95, 95, 90, 90, 90), export.samples.mapNotNull { it.leftLevel })
         assertEquals(listOf(100, 100, 95, 95, 90, 90), export.samples.mapNotNull { it.rightLevel })
         assertEquals(60, export.samples.last().caseLevel)
+    }
+
+    @Test
+    fun buildBatteryExport_masterEarSwitchDoesNotDoubleCount() {
+        // 系统上报先跟左耳，左耳掉到 5% 后换右耳（还有 40%）：不归一到主耳，这段会被算成 100% → 35% 的掉电
+        fun earbud(id: Int, at: Long, event: String, headset: Int, left: Int?, right: Int?) =
+            record(id, BUDS, t0 + at * minute, event, headset).copy(
+                leftBatteryLevel = left ?: -1,
+                rightBatteryLevel = right ?: -1
+            )
+
+        val records = listOf(
+            earbud(21, 0, RecordEventType.CONNECTED, 100, 100, 100),
+            earbud(22, 60, RecordEventType.BATTERY_CHANGED, 60, 60, 90),
+            earbud(23, 120, RecordEventType.BATTERY_CHANGED, 20, 20, 80),
+            earbud(24, 180, RecordEventType.BATTERY_CHANGED, 5, 5, 70),
+            // 换主耳：系统上报跳到右耳的 70%
+            earbud(25, 210, RecordEventType.BATTERY_CHANGED, 70, 1, 70),
+            earbud(26, 240, RecordEventType.BATTERY_CHANGED, 68, null, 68)
+        )
+
+        val export = buildBatteryExport(records)
+        val system = export.sessions.first { it.channel == BatteryChannel.HEADSET }
+
+        assertEquals(listOf(BatteryChannel.LEFT, BatteryChannel.RIGHT), system.primaryEars)
+        // 净消耗是首末之差（100 → 68），不再出现 95 + 2 = 97 这种把两只耳机加起来的数
+        assertEquals(32, system.consumed)
+        // 速率只取最长的连续下降段：100%（0 分）→ 5%（180 分），95% / 3 小时 = 31.7%/h
+        assertEquals(31.7, system.ratePerHour!!, 1e-9)
+        assertEquals(3.2, system.fullRuntimeHours!!, 1e-9)
+        assertEquals(BatteryChannel.LEFT, export.samples[0].primaryEar)
+        assertEquals(BatteryChannel.RIGHT, export.samples[4].primaryEar)
+        // 明细表保留原始系统上报值，与“连接记录”一致；只有“电量统计”换成主耳的电量
+        assertEquals(listOf(100, 60, 20, 5, 70, 68), export.samples.map { it.level })
     }
 
     @Test
