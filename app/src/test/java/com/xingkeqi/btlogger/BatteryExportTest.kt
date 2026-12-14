@@ -75,6 +75,35 @@ class BatteryExportTest {
     }
 
     @Test
+    fun buildBatteryExport_infersPowerOffAtLastBand() {
+        // Clip2 类场景：只有系统上报、10% 一档，断开前最后一条就是 10%——耳机是用完这一档才关机的
+        val clip = listOf(
+            record(1, BUDS, t0, RecordEventType.CONNECTED, 100),
+            record(2, BUDS, t0 + 24 * minute, RecordEventType.BATTERY_CHANGED, 90),
+            record(3, BUDS, t0 + 48 * minute, RecordEventType.BATTERY_CHANGED, 80),
+            record(4, BUDS, t0 + 72 * minute, RecordEventType.BATTERY_CHANGED, 70),
+            record(5, BUDS, t0 + 96 * minute, RecordEventType.BATTERY_CHANGED, 60),
+            record(6, BUDS, t0 + 120 * minute, RecordEventType.BATTERY_CHANGED, 50),
+            record(7, BUDS, t0 + 144 * minute, RecordEventType.BATTERY_CHANGED, 40),
+            record(8, BUDS, t0 + 168 * minute, RecordEventType.BATTERY_CHANGED, 30),
+            record(9, BUDS, t0 + 192 * minute, RecordEventType.BATTERY_CHANGED, 20),
+            record(10, BUDS, t0 + 216 * minute, RecordEventType.BATTERY_CHANGED, 10),
+            record(11, BUDS, t0 + 239 * minute, RecordEventType.DISCONNECTED, 10)
+        )
+
+        val session = buildBatteryExport(clip).sessions.single()
+
+        assertEquals(SessionTerminal.POWER_OFF_INFERRED, session.terminal)
+        assertEquals("低电关机(按档位推断)", session.terminal.label)
+        // 测速区间算到断开（239 分）、末档按满档补回，净降 100%：满电续航就是这 239 分钟，约 4.0 小时
+        assertEquals(100, session.rateDrop)
+        assertEquals(239.0, session.rateWindowMinutes!!, 1e-9)
+        assertEquals(t0 + 239 * minute, session.rateEndAt!!)
+        assertEquals(4.0, session.fullRuntimeHours!!, 1e-9)
+        assertEquals(listOf("按最后档位推断关机", "10% 一档上报"), session.reasons)
+    }
+
+    @Test
     fun saveDataToSheet_splitsLargeTablesAndReadsThemBack() {
         val dir = Files.createTempDirectory("export").toFile()
         val file = saveDataToSheet(

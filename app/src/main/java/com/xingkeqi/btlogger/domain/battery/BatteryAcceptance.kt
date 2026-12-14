@@ -31,6 +31,12 @@ enum class SessionTerminal(val label: String) {
     /** 用到低电自动关机，结束电量不高于 [POWER_OFF_LEVEL] */
     POWER_OFF("低电关机"),
 
+    /**
+     * 低分辨率上报的末档推断关机：结束电量不高于一档，耳机是“用完这一档”才关的机。
+     * 与 [POWER_OFF] 分开，是因为这一档的电量并没有被读到，参考原因里要注明是推断。
+     */
+    POWER_OFF_INFERRED("低电关机(按档位推断)"),
+
     /** 提前断开：手动停止、耳机放回充电仓，或系统把断开广播丢了 */
     INTERRUPTED("中途断开"),
 
@@ -63,12 +69,52 @@ fun levelStepOf(levels: List<Int>): Int? = levels
     .maxWithOrNull(compareBy({ it.value }, { it.key }))
     ?.key
 
+/**
+ * 最后一条电量是否就是“用完这一档就关机”的末档。
+ *
+ * Why: 10% 一档上报时，耳机断开前最后一次上报就是 10%（不会先报 0%）；1% 一档的设备则由
+ * [POWER_OFF_LEVEL] 判定，不需要这一条，否则 10% 断开也会被误记成关机。
+ */
+private fun isLastBandPowerOff(endLevel: Int?, levelStep: Int?): Boolean =
+    endLevel != null && levelStep != null &&
+        levelStep >= LOW_RESOLUTION_STEP && endLevel in 1..levelStep
+
 /** 按结束电量与是否已断开判断终止方式 */
-fun terminalOf(endLevel: Int?, ended: Boolean): SessionTerminal = when {
+fun terminalOf(endLevel: Int?, ended: Boolean, levelStep: Int? = null): SessionTerminal = when {
     !ended -> SessionTerminal.ONGOING
     endLevel == null -> SessionTerminal.UNKNOWN
     endLevel <= POWER_OFF_LEVEL -> SessionTerminal.POWER_OFF
+    isLastBandPowerOff(endLevel, levelStep) -> SessionTerminal.POWER_OFF_INFERRED
     else -> SessionTerminal.INTERRUPTED
+}
+
+/**
+ * 末档推断关机时，测速区间要补回的那两个数。
+ *
+ * Why: 10% 一档上报只会在跳档时留记录，最后一条停在 10%。耳机在 10% 这一档里用完电量才关机，
+ * 断开时刻才是真正的 0%。不补断开时刻，区间少算最后十几分钟；补了时刻却不补这一档的 10%，
+ * 掉电速率偏低、满电续航虚高。两者一起补，才和 1% 一档读数的口径对得上。
+ *
+ * @param endTime 最后一个电量保持到的时刻，即断开时间
+ * @param step 上报档位：末档按用满一档计算
+ */
+data class PowerOffTail(val endTime: Long, val step: Int)
+
+/**
+ * 这一行是否需要补末档，见 [PowerOffTail]；不需要时为 null。
+ *
+ * @param levels 这一行实际参与统计的电量，按时间顺序
+ * @param ended 这一轮是否已自行结束（断开、掉电关机）
+ * @param endTime 连接断开的时间
+ */
+fun powerOffTailOf(levels: List<Int>, ended: Boolean, endTime: Long): PowerOffTail? {
+    val step = levelStepOf(levels)
+    val endLevel = levels.lastOrNull(::isValidLevel)
+    return if (ended && isLastBandPowerOff(endLevel, step) && step != null) {
+        PowerOffTail(endTime = endTime, step = step)
+    } else {
+        null
+    }
 }
 
 /**
@@ -104,12 +150,14 @@ fun evaluateSession(
 ): SessionAcceptance {
     val start = levels.firstOrNull()?.takeIf(::isValidLevel)
     val fullChargeStart = start == FULL_LEVEL
-    val terminal = terminalOf(endLevel, ended)
     val levelStep = levelStepOf(levels)
+    val terminal = terminalOf(endLevel, ended, levelStep)
     val reasons = buildList {
         if (start != null && !fullChargeStart) add("起始未满电(${start}%)")
         when (terminal) {
             SessionTerminal.POWER_OFF -> Unit
+            // 这一档的 0% 没有读到，是推断出来的：可以用这个数，但要注明依据
+            SessionTerminal.POWER_OFF_INFERRED -> add("按最后档位推断关机")
             SessionTerminal.ONGOING -> add("连接未结束")
             SessionTerminal.UNKNOWN -> add("结束电量未知")
             SessionTerminal.INTERRUPTED -> add("未测到低电关机(${endLevel}%)")

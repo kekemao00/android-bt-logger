@@ -370,9 +370,12 @@ fun splitBatterySessions(readings: List<BatteryReading>, now: Long? = null): Lis
  * 两端都落在档位边界上，才是这段时间真实的掉电速度。但从满电开测时开头这一档不是“半档”：
  * 100% 坚持了 24 分钟的耳机，砍掉这 24 分钟就把满电续航算短了约 25 分钟。
  *
+ * 10% 一档的设备由 [tail] 补末档：最后一条上报就在末档的档首（10%），区间算到断开、这一档按用满计。
+ *
+ * @param tail 末档推断关机的补正，见 [PowerOffTail]；只对最后一轮真正的收尾生效
  * @return 没有任何实测点时为 null
  */
-fun computeDrainStats(segments: List<List<LevelPoint>>): DrainStats? {
+fun computeDrainStats(segments: List<List<LevelPoint>>, tail: PowerOffTail? = null): DrainStats? {
     val nonEmpty = segments.filter { it.isNotEmpty() }
     if (nonEmpty.isEmpty()) return null
     var consumed = 0
@@ -381,11 +384,14 @@ fun computeDrainStats(segments: List<List<LevelPoint>>): DrainStats? {
     var rateWindow = 0L
     var rateStart = Long.MAX_VALUE
     var rateEnd = Long.MIN_VALUE
-    nonEmpty.forEach { points ->
+    nonEmpty.forEachIndexed { index, points ->
         // 净消耗：首末之差。回升不重复计入，累计消耗不会出现 116% 这种值
         consumed += (points.first().level - points.last().level).coerceAtLeast(0)
         tracked += points.last().timestamp - points.first().timestamp
-        val window = rateWindowOf(longestDrain(points))
+        val run = longestDrain(points)
+        // 末档只在真正的收尾处补：最长下降段没走到段末（如换主耳后换成了另一只耳机）时不补
+        val appliedTail = tail?.takeIf { index == nonEmpty.lastIndex && run.last().timestamp == points.last().timestamp }
+        val window = rateWindowOf(run, appliedTail)
         rateDrop += window.drop
         rateWindow += window.end - window.start
         rateStart = minOf(rateStart, window.start)
@@ -410,6 +416,15 @@ fun computeDrainStats(segments: List<List<LevelPoint>>): DrainStats? {
 
 /** 回升超过这个百分点就视为换主耳或回充，不与前面的下降段合并测速 */
 private const val DISCONTINUITY_LEVEL = 3
+
+/**
+ * 这一段的末档推断关机补正，交给 [computeDrainStats]；连接未结束或末档不够低时为 null。
+ *
+ * Why: 10% 一档上报的设备（只有系统上报、未开左右耳读取）断开时最后一条就是 10%，
+ * 不补这一档就会把一次完整的关机测试记成“中途断开”，满电续航也偏短。
+ */
+fun BatterySession.powerOffTail(): PowerOffTail? =
+    if (headset.isEmpty()) null else powerOffTailOf(headset.map { it.level }, ended, endTime)
 
 /**
  * 测速区间：起止时间与区间内的净下降。
@@ -468,8 +483,10 @@ private const val SPIKE_MAX_MILLIS = 5 * 60_000L
 
 /**
  * 一段连续下降里的测速区间，见 [computeDrainStats]。
+ *
+ * @param tail 末档推断关机：区间终点算到断开，末档按用满一档补回净降
  */
-private fun rateWindowOf(points: List<LevelPoint>): RateWindow {
+private fun rateWindowOf(points: List<LevelPoint>, tail: PowerOffTail? = null): RateWindow {
     val changes = points.indices.filter { it > 0 && points[it].level != points[it - 1].level }
     val window = if (
         changes.size >= 2 &&
@@ -480,10 +497,20 @@ private fun rateWindowOf(points: List<LevelPoint>): RateWindow {
     } else {
         points
     }
+    val first = window.first()
+    val last = window.last()
+    if (tail != null && first.level > last.level && last.level in 1..tail.step) {
+        // 最后一条上报在末档的档首：断开时刻才是这一档用完的时候，净降补满这一档
+        return RateWindow(
+            start = first.timestamp,
+            end = maxOf(tail.endTime, last.timestamp),
+            drop = (first.level - (last.level - tail.step)).coerceIn(0, FULL_LEVEL)
+        )
+    }
     return RateWindow(
-        start = window.first().timestamp,
-        end = window.last().timestamp,
-        drop = (window.first().level - window.last().level).coerceAtLeast(0)
+        start = first.timestamp,
+        end = last.timestamp,
+        drop = (first.level - last.level).coerceAtLeast(0)
     )
 }
 
@@ -542,7 +569,10 @@ fun buildBatteryOverview(
     return BatteryOverview(
         range = range,
         sessions = selected,
-        stats = computeDrainStats(selected.map { it.headset }),
+        stats = computeDrainStats(
+            selected.map { it.headset },
+            selected.lastOrNull { it.headset.isNotEmpty() }?.powerOffTail()
+        ),
         windowStart = withData.first().startTime,
         windowEnd = withData.last().endTime,
         ongoing = selected.last().let { !it.ended && it.holdEnd(holdStopsAtUnknown) == it.endTime },
@@ -664,7 +694,7 @@ data class ComparisonCandidate(
  * Why: 测完一轮后耳机常会再连一会儿（哪怕十几分钟、电量没掉），只取“最近一次”会把真正的测试挤掉。
  */
 fun pickComparisonSession(sessions: List<BatterySession>): BatterySession? =
-    sessions.lastOrNull { computeDrainStats(listOf(it.headset))?.ratePerHour != null }
+    sessions.lastOrNull { computeDrainStats(listOf(it.headset), it.powerOffTail())?.ratePerHour != null }
         ?: sessions.lastOrNull { session ->
             session.headset.size >= 2 &&
                 session.headset.last().timestamp - session.headset.first().timestamp >= MIN_RATE_WINDOW_MILLIS
@@ -684,7 +714,7 @@ fun buildComparisonCandidates(devices: List<DeviceBatteryHistory>, now: Long? = 
             key = device.key,
             name = device.name,
             session = session,
-            stats = computeDrainStats(listOf(session.headset))
+            stats = computeDrainStats(listOf(session.headset), session.powerOffTail())
         )
     }.sortedByDescending { it.session.startTime }
 

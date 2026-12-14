@@ -5,6 +5,7 @@ import com.xingkeqi.btlogger.domain.battery.BatteryRange
 import com.xingkeqi.btlogger.domain.battery.BatteryReading
 import com.xingkeqi.btlogger.domain.battery.DeviceBatteryHistory
 import com.xingkeqi.btlogger.domain.battery.LevelPoint
+import com.xingkeqi.btlogger.domain.battery.PowerOffTail
 import com.xingkeqi.btlogger.domain.battery.ReadingKind
 import com.xingkeqi.btlogger.domain.battery.availableChannels
 import com.xingkeqi.btlogger.domain.battery.buildBatteryChannelOverview
@@ -210,6 +211,47 @@ class BatteryAnalyticsTest {
         // 只有一次跳档时退回整段
         val single = computeDrainStats(listOf(listOf(LevelPoint(t0, 100), LevelPoint(t0 + 40 * minute, 90))))!!
         assertEquals(15.0, single.ratePerHour!!, 1e-9)
+    }
+
+    @Test
+    fun computeDrainStats_creditsLastBandWhenPoweredOff() {
+        // Clip2 只有系统上报（10% 一档）：3 小时 36 分掉到 10%，又在 10% 这一档里撑了 23 分钟后断开
+        val points = listOf(
+            100 to 0, 90 to 24, 80 to 48, 70 to 72, 60 to 96,
+            50 to 120, 40 to 144, 30 to 168, 20 to 192, 10 to 216
+        ).map { (level, at) -> LevelPoint(t0 + at * minute, level) }
+        val endTime = t0 + 239 * minute
+
+        // 不补末档：区间停在最后一次跳档，净降 90%，把 10% 那一档的时间白白丢掉
+        val measured = computeDrainStats(listOf(points))!!
+        assertEquals(90, measured.rateDrop)
+        assertEquals(t0 + 216 * minute, measured.rateEndTime)
+
+        // 补末档：区间算到断开，末档按用满计，净降 100%；满电续航就是断开那一刻的整段时间
+        val poweredOff = computeDrainStats(listOf(points), PowerOffTail(endTime = endTime, step = 10))!!
+        assertEquals(100, poweredOff.rateDrop)
+        assertEquals(endTime, poweredOff.rateEndTime)
+        assertEquals(endTime - t0, poweredOff.rateWindowMillis)
+        assertEquals(239 * minute, poweredOff.estimatedFullRuntimeMillis)
+        // 累计消耗仍是读到的首末之差，末档是推断的，不写成 0%
+        assertEquals(90, poweredOff.consumed)
+        assertEquals(10, poweredOff.endLevel)
+    }
+
+    @Test
+    fun computeDrainStats_doesNotCreditLastBandWhenTheRunEndsEarly() {
+        // 换主耳：最长下降段在 1% 收尾，后面是另一只耳机的 18%，这不是关机
+        val points = listOf(
+            LevelPoint(t0, 100), LevelPoint(t0 + 60 * minute, 80),
+            LevelPoint(t0 + 120 * minute, 60), LevelPoint(t0 + 180 * minute, 40),
+            LevelPoint(t0 + 240 * minute, 20), LevelPoint(t0 + 300 * minute, 1),
+            LevelPoint(t0 + 330 * minute, 18), LevelPoint(t0 + 360 * minute, 17)
+        )
+        val stats = computeDrainStats(listOf(points), PowerOffTail(endTime = t0 + 390 * minute, step = 10))!!
+
+        assertEquals(99, stats.rateDrop)
+        assertEquals(99.0 * 60 / 300, stats.ratePerHour!!, 1e-9)
+        assertEquals(t0 + 300 * minute, stats.rateEndTime)
     }
 
     @Test

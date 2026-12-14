@@ -8,6 +8,7 @@ import com.xingkeqi.btlogger.domain.battery.evaluateSession
 import com.xingkeqi.btlogger.domain.battery.forChannel
 import com.xingkeqi.btlogger.domain.battery.levelOf
 import com.xingkeqi.btlogger.domain.battery.masterEarsOf
+import com.xingkeqi.btlogger.domain.battery.powerOffTail
 import com.xingkeqi.btlogger.domain.battery.splitBatterySessions
 import com.xingkeqi.btlogger.domain.battery.withMasterLevel
 import kotlin.math.roundToLong
@@ -118,7 +119,10 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
             channels.forEach { channel ->
                 val channelSession = perChannel.getValue(channel).getOrNull(index) ?: return@forEach
                 if (channelSession.headset.isEmpty()) return@forEach
-                val stats = computeDrainStats(listOf(channelSession.headset))
+                val stats = computeDrainStats(
+                    segments = listOf(channelSession.headset),
+                    tail = channelSession.powerOffTail()
+                )
                 // 判定与“满电续航”用同一段读数、同一段测速区间，表里两列不会互相矛盾
                 val acceptance = evaluateSession(
                     levels = channelSession.headset.map { it.level },
