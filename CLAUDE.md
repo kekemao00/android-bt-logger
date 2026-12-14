@@ -58,12 +58,13 @@ BtLoggerApp → DeviceListScreen / DeviceDetailScreen（无状态 Compose）
 | `service/BtLoggerForegroundService.kt` | 蓝牙事件采集与落库 |
 | `data/RecordTimeline.kt` | 累计时长与统计（纯函数，有单测） |
 | `domain/history/*` | 历史记录展示分组：连续重复的连接/断开、短时间反复连断（连接抖动）合并为一行，组内保留原始记录（纯 Kotlin，有单测） |
-| `domain/battery/*` | 耳机电量按连接切分、掉电速率、多机对比、单调贝塞尔插值、左耳/右耳/系统上报按来源概览（纯 Kotlin，有单测）；系统上报只跟主耳（主从字节优先，其次按电量比对，10% 一档上报时放宽容差），掉电统计按换主耳/回充切段并剔除单点毛刺 |
+| `domain/battery/*` | 耳机电量按连接切分、掉电速率、多机对比、单调贝塞尔插值、左耳/右耳/系统上报按来源概览（纯 Kotlin，有单测）；系统上报只跟主耳（主从字节优先，其次按电量比对，10% 一档上报时放宽容差），掉电统计按换主耳/回充切段并剔除单点毛刺；`BatteryAcceptance.kt` 判定一行能否作为验收依据（上报精度、起始满电、终止方式、不能验收的原因） |
 | `service/earbud/*` | SOUNDPEATS 私有协议（SPP）读取左右耳与充电仓电量：帧编解码（兼容测试固件在左右耳电量回复后追加的主从字节）、轮询与退避重试（读取逻辑可注入通道，有单测）；读取通道与 SOUNDPEATS App 互斥，按设备开关 |
 | `domain/playback/*` / `service/playback/*` | 播放中断自动续播：判定纯逻辑、续播执行器（系统能力经 `MediaPlaybackControl` 注入，有单测）、媒体键与限时唤醒锁实现 |
 | `ui/components/BatteryLineChart.kt` | 电量曲线绘制与手势（吸附、拖动、缩放、双击还原） |
-| `utils/JxlUtils.kt` | Excel 导出 |
-| `utils/AppSettings.kt` | 用户设置（SharedPreferences + StateFlow），含前台屏幕常亮 |
+| `utils/JxlUtils.kt` | Excel 导出：首张“测试信息”封面页（测试档案、数据范围、口径与验收条件）、连接记录、电量统计（含上报精度/起始满电/终止方式/参考原因）、耳机电量明细；导入按表头名匹配并跳过封面页 |
+| `utils/AppSettings.kt` | 用户设置（SharedPreferences + StateFlow），含前台屏幕常亮与续航测试档案 |
+| `utils/TestProfile.kt` / `ui/dialogs/TestProfileDialog.kt` | 续航测试的固定条件（样机编号、固件、设定音量、降噪模式、室温、测试员、备注）；写入“测试信息”页，样机编号进文件名 |
 | `domain/keepalive/*` | 后台中断检测、漏记断开时间推断、ROM 厂商识别、列表页提示判定（纯 Kotlin，有单测） |
 | `service/ServiceKeepAlive.kt` / `utils/ServiceHealthStore.kt` | 心跳与中断记录、看门狗闹钟、读取左右耳期间的限时唤醒锁 |
 | `utils/KeepAliveSettings.kt` / `ui/dialogs/KeepAliveDialog.kt` | 电池优化 / 通知 / 厂商自启动页跳转与“后台运行设置”面板 |
