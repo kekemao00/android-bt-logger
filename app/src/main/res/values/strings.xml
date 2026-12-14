@@ -207,12 +207,30 @@
     <string name="auto_resume_stats_failed">续播失败 %1$d 次，最近一次 %2$s，本轮续航结果可能受影响</string>
 
     <!-- 导出 -->
-    <string name="export_empty">没有可以导出的记录</string>
-    <string name="export_failed">导出失败：%1$s</string>
+    <string name="export_empty">没有可以导出的记录</string>    <string name="export_failed">导出失败：%1$s</string>
     <string name="export_saved">已导出 %1$s</string>
     <string name="export_share_title">分享导出文件</string>
     <string name="export_no_app">没有可打开 Excel 文件的应用，文件已保存在应用目录</string>
     <string name="export_all_name">全部设备</string>
+
+    <!-- 测试档案 -->
+    <string name="action_test_profile">测试档案</string>
+    <string name="test_profile_title">测试档案</string>
+    <string name="test_profile_hint">记录这次续航测试的固定条件，导出时写进“测试信息”页；样机编号还会出现在文件名里。</string>
+    <string name="test_profile_sample_id">样机编号</string>
+    <string name="test_profile_sample_id_hint">如 S1-03</string>
+    <string name="test_profile_firmware">固件版本</string>
+    <string name="test_profile_firmware_hint">如 1.2.3</string>
+    <string name="test_profile_volume">设定音量</string>
+    <string name="test_profile_volume_hint">0~100</string>
+    <string name="test_profile_anc">降噪模式</string>
+    <string name="test_profile_anc_unset">未填</string>
+    <string name="test_profile_temperature">室温</string>
+    <string name="test_profile_temperature_hint">如 23.5℃</string>
+    <string name="test_profile_tester">测试员</string>
+    <string name="test_profile_note">备注</string>
+    <string name="test_profile_note_hint">播放曲目、是否开 LDAC 等</string>
+    <string name="action_save">保存</string>
 
     <!-- 导入 -->
     <string name="import_success">已导入 %1$d 条记录，跳过已存在 %2$d 条</string>
