@@ -765,4 +765,6 @@ const val MIN_RATE_WINDOW_MILLIS = 10 * 60_000L
 const val SESSION_MERGE_WINDOW_MILLIS = 2 * 60_000L
 private const val HOUR_MILLIS = 3_600_000L
 private const val DAY_MILLIS = 24 * HOUR_MILLIS
-private const val FULL_LEVEL = 100
+
+/** 满电电量；可验收判定（[SessionAcceptance]）也要用 */
+internal const val FULL_LEVEL = 100
