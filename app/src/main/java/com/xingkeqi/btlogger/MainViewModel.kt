@@ -44,6 +44,7 @@ import com.xingkeqi.btlogger.utils.KeepAliveSystemStatus
 import com.xingkeqi.btlogger.utils.MediaVolumeSnapshot
 import com.xingkeqi.btlogger.utils.PlaybackResumeStore
 import com.xingkeqi.btlogger.utils.ServiceHealthStore
+import com.xingkeqi.btlogger.utils.TestProfile
 import com.xingkeqi.btlogger.utils.readExportSheet
 import com.xingkeqi.btlogger.utils.saveDataToSheet
 import kotlinx.coroutines.CancellationException
@@ -288,6 +289,14 @@ class MainViewModel(
 
     val fixedVolumeEnabled: StateFlow<Boolean> = settings.fixedVolumeEnabled
 
+    /** 续航测试档案：导出时写进“测试信息”页 */
+    val testProfile: StateFlow<TestProfile> = settings.testProfile
+
+    fun setTestProfile(profile: TestProfile) {
+        Log.i(tag, "[MainViewModel] setTestProfile -> sample=${profile.sampleId}, empty=${profile.isEmpty}")
+        settings.setTestProfile(profile)
+    }
+
     val keepScreenOn: StateFlow<Boolean> = settings.keepScreenOn
 
     private val _keepAliveStatus = MutableStateFlow(KeepAliveSystemStatus())
@@ -511,7 +520,16 @@ class MainViewModel(
             emit(UiEvent.ShowMessage(R.string.export_empty))
             return
         }
-        val result = runCatching { saveDataToSheet(exportDir, device, records) }
+        val result = runCatching {
+            // 测试档案与版本一并写进封面页：报告离开 App 后才知道这批数据是在什么条件下、用哪个版本采的
+            saveDataToSheet(
+                exportDir = exportDir,
+                currDevice = device,
+                records = records,
+                testProfile = settings.testProfile.value,
+                appVersion = appVersionName
+            )
+        }
         result.onSuccess { file ->
             Log.i(tag, "[MainViewModel] export -> success: ${file.name}, ${file.length()} bytes, rows=${records.size}")
             emit(UiEvent.ShareFile(file))

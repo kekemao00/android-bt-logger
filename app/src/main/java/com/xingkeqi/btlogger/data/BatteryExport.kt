@@ -1,8 +1,10 @@
 package com.xingkeqi.btlogger.data
 
 import com.xingkeqi.btlogger.domain.battery.BatteryChannel
+import com.xingkeqi.btlogger.domain.battery.SessionTerminal
 import com.xingkeqi.btlogger.domain.battery.availableChannels
 import com.xingkeqi.btlogger.domain.battery.computeDrainStats
+import com.xingkeqi.btlogger.domain.battery.evaluateSession
 import com.xingkeqi.btlogger.domain.battery.forChannel
 import com.xingkeqi.btlogger.domain.battery.levelOf
 import com.xingkeqi.btlogger.domain.battery.masterEarsOf
@@ -23,6 +25,10 @@ import kotlin.math.roundToLong
  * @param rateStartAt 测速区间起点，与起始/结束电量一起说明“满电续航”是按哪一段算的
  * @param rateDrop 测速区间内的净下降；换主耳、回充后的那一段不与它相加
  * @param rateWindowMinutes 测速区间时长
+ * @param levelStep 这一行的上报精度（相邻两次不同电量的常见步进）；10 表示 10% 一档，满电续航只能作参考
+ * @param fullChargeStart 是否从 100% 开始测；99% 起测会把首个档位剩下的时间算进续航
+ * @param terminal 终止方式：低电关机、中途断开、仍在连接
+ * @param reasons 不能直接验收的原因，为空表示这一行可以当验收依据；见 `evaluateSession`
  */
 data class BatterySessionRow(
     val name: String,
@@ -42,7 +48,11 @@ data class BatterySessionRow(
     val rateStartAt: Long?,
     val rateEndAt: Long?,
     val rateDrop: Int?,
-    val rateWindowMinutes: Double?
+    val rateWindowMinutes: Double?,
+    val levelStep: Int? = null,
+    val fullChargeStart: Boolean = false,
+    val terminal: SessionTerminal = SessionTerminal.UNKNOWN,
+    val reasons: List<String> = emptyList()
 )
 
 /**
@@ -109,6 +119,13 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
                 val channelSession = perChannel.getValue(channel).getOrNull(index) ?: return@forEach
                 if (channelSession.headset.isEmpty()) return@forEach
                 val stats = computeDrainStats(listOf(channelSession.headset))
+                // 判定与“满电续航”用同一段读数、同一段测速区间，表里两列不会互相矛盾
+                val acceptance = evaluateSession(
+                    levels = channelSession.headset.map { it.level },
+                    ended = channelSession.ended,
+                    endLevel = stats?.endLevel,
+                    rateWindowMinutes = stats?.let { minutes(it.rateWindowMillis) }
+                )
                 sessions += BatterySessionRow(
                     name = name,
                     mac = mac,
@@ -132,7 +149,11 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
                     rateStartAt = stats?.rateStartTime,
                     rateEndAt = stats?.rateEndTime,
                     rateDrop = stats?.rateDrop,
-                    rateWindowMinutes = stats?.let { minutes(it.rateWindowMillis) }
+                    rateWindowMinutes = stats?.let { minutes(it.rateWindowMillis) },
+                    levelStep = acceptance.levelStep,
+                    fullChargeStart = acceptance.fullChargeStart,
+                    terminal = acceptance.terminal,
+                    reasons = acceptance.reasons
                 )
             }
             session.readings.forEach { reading ->

@@ -5,10 +5,12 @@ import com.xingkeqi.btlogger.data.DeviceInfo
 import com.xingkeqi.btlogger.data.EARBUD_ROLE_PRIMARY
 import com.xingkeqi.btlogger.data.EARBUD_ROLE_SECONDARY
 import com.xingkeqi.btlogger.domain.battery.BatteryChannel
+import com.xingkeqi.btlogger.domain.battery.SessionTerminal
 import com.xingkeqi.btlogger.data.RecordEventType
 import com.xingkeqi.btlogger.data.RecordInfo
 import com.xingkeqi.btlogger.data.buildBatteryExport
 import com.xingkeqi.btlogger.data.parseExportedRows
+import com.xingkeqi.btlogger.utils.TestProfile
 import com.xingkeqi.btlogger.utils.readExportSheet
 import com.xingkeqi.btlogger.utils.saveDataToSheet
 import jxl.Workbook
@@ -62,6 +64,11 @@ class BatteryExportTest {
         assertEquals(20.0, session.ratePerHour!!, 1e-9)
         assertEquals(5.0, session.fullRuntimeHours!!, 1e-9)
         assertEquals(5, session.sampleCount)
+        // 可验收判定：从满电开始但只测到 80%，且系统上报 10% 一档
+        assertEquals(10, session.levelStep)
+        assertTrue(session.fullChargeStart)
+        assertEquals(SessionTerminal.INTERRUPTED, session.terminal)
+        assertEquals(listOf("未测到低电关机(80%)", "10% 一档上报"), session.reasons)
 
         assertEquals(listOf(0.0, 30.0, 40.0, 60.0, 70.0), export.samples.map { it.minutesSinceConnect })
         assertEquals(listOf(100, 90, 90, 80, 80), export.samples.map { it.level })
@@ -70,14 +77,31 @@ class BatteryExportTest {
     @Test
     fun saveDataToSheet_splitsLargeTablesAndReadsThemBack() {
         val dir = Files.createTempDirectory("export").toFile()
-        val file = saveDataToSheet(dir, DeviceInfo(name = "全部设备"), records, maxRowsPerSheet = 3)
+        val file = saveDataToSheet(
+            dir,
+            DeviceInfo(name = "全部设备"),
+            records,
+            testProfile = TestProfile(sampleId = "S1-03", firmwareVersion = "1.2.3", volumePercent = 60),
+            appVersion = "9.9.9",
+            maxRowsPerSheet = 3
+        )
 
         val workbook = Workbook.getWorkbook(file)
         try {
+            // “测试信息”是封面页，放在最前，且不随数据表拆表
             assertEquals(
-                listOf("连接记录", "连接记录 2", "连接记录 3", "电量统计", "耳机电量明细", "耳机电量明细 2"),
+                listOf("测试信息", "连接记录", "连接记录 2", "连接记录 3", "电量统计", "耳机电量明细", "耳机电量明细 2"),
                 workbook.sheetNames.toList()
             )
+            val info = workbook.getSheet("测试信息")
+            val infoValues = (1 until info.rows).associate { info.getCell(0, it).contents to info.getCell(1, it).contents }
+            assertEquals("S1-03", infoValues["样机编号"])
+            assertEquals("1.2.3", infoValues["固件版本"])
+            assertEquals("60%", infoValues["设定音量"])
+            assertEquals("9.9.9", infoValues["App 版本"])
+            assertEquals("系统上报", infoValues["电量来源"])
+            assertEquals("7", infoValues["记录条数"])
+
             val stats = workbook.getSheet("电量统计")
             val headers = (0 until stats.columns).map { stats.getCell(it, 0).contents }
             assertEquals("系统上报", stats.getCell(headers.indexOf("电量来源"), 1).contents)
@@ -85,6 +109,11 @@ class BatteryExportTest {
             assertEquals("20", stats.getCell(headers.indexOf("平均掉电(%/小时)"), 1).contents)
             // 测速区间写进表里，手算时能直接对上：100%（连接时）→ 80%（60 分）
             assertEquals("60", stats.getCell(headers.indexOf("测速区间(分钟)"), 1).contents)
+            // 可验收四列：上报精度、起始是否满电、终止方式、不能验收的原因（为空即可直接验收）
+            assertEquals("10", stats.getCell(headers.indexOf("上报精度(%)"), 1).contents)
+            assertEquals("是", stats.getCell(headers.indexOf("起始满电"), 1).contents)
+            assertEquals("中途断开", stats.getCell(headers.indexOf("终止方式"), 1).contents)
+            assertEquals("未测到低电关机(80%)；10% 一档上报", stats.getCell(headers.indexOf("参考原因"), 1).contents)
         } finally {
             workbook.close()
         }
@@ -97,6 +126,8 @@ class BatteryExportTest {
             records.filter { it.mac == BUDS }.map { it.headsetBatteryLevel }.sorted(),
             imported.filter { it.record.deviceMac == BUDS }.map { it.record.headsetBatteryLevel }.sorted()
         )
+        // 样机编号进文件名，测试同事按样机归档时不用打开文件
+        assertTrue(file.name.contains("S1-03"))
         dir.deleteRecursively()
     }
 
