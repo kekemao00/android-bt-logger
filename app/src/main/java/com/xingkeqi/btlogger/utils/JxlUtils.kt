@@ -50,7 +50,7 @@ private val BATTERY_SESSION_HEADERS = listOf(
 private val HEADSET_SAMPLE_HEADERS = listOf(
     "设备名称", "蓝牙地址", "连接时间", "记录时间", "连接后(分钟)",
     "耳机电量(%)", "左耳电量(%)", "右耳电量(%)", "充电仓电量(%)", "媒体音量(%)", "正在播放",
-    "主耳"
+    "主耳", "主耳电量(%)"
 )
 
 private const val RECORD_SHEET_NAME = "连接记录"
@@ -159,7 +159,8 @@ fun saveDataToSheet(
                     num(row.caseLevel),
                     num(row.volume),
                     text(if (row.isPlaying) "是" else "否"),
-                    text(row.primaryEar?.let(::earLabel).orEmpty())
+                    text(row.primaryEar?.let(::earLabel).orEmpty()),
+                    num(row.masterLevel)
                 )
             }
             workbook.writeTable(BATTERY_SESSION_SHEET_NAME, BATTERY_SESSION_HEADERS, sessionRows, maxRowsPerSheet)

@@ -49,7 +49,9 @@ data class BatterySessionRow(
  * 导出“耳机电量明细”表的一行：一条带电量的记录。
  *
  * @param level 系统上报的耳机电量，保持原始值（与“连接记录”一致）；主耳切换、上报停更可以在这里直接看到
- * @param primaryEar 这条记录的系统上报跟的是哪只耳朵；“电量统计”里的系统上报按这只耳朵取值
+ * @param primaryEar 这条记录的系统上报跟的是哪只耳朵
+ * @param masterLevel 主耳这一时刻的电量，也就是“电量统计”里系统上报一行实际采用的数；
+ *   没有左右耳数据时与 [level] 相同
  */
 data class HeadsetSampleRow(
     val name: String,
@@ -63,7 +65,8 @@ data class HeadsetSampleRow(
     val leftLevel: Int? = null,
     val rightLevel: Int? = null,
     val caseLevel: Int? = null,
-    val primaryEar: BatteryChannel? = null
+    val primaryEar: BatteryChannel? = null,
+    val masterLevel: Int? = null
 )
 
 data class BatteryExport(
@@ -147,7 +150,9 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
                     leftLevel = levels[BatteryChannel.LEFT],
                     rightLevel = levels[BatteryChannel.RIGHT],
                     caseLevel = reading.caseLevel,
-                    primaryEar = reading.primaryEar
+                    primaryEar = reading.primaryEar,
+                    // 与 withMasterLevel 同一口径：主耳电量优先，没有左右耳数据时就是系统上报值
+                    masterLevel = reading.primaryEar?.let(reading::levelOf) ?: reading.headsetLevel
                 )
             }
         }

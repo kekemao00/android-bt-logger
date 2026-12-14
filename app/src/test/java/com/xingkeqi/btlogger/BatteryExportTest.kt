@@ -170,6 +170,8 @@ class BatteryExportTest {
         assertEquals(BatteryChannel.RIGHT, export.samples[4].primaryEar)
         // 明细表保留原始系统上报值，与“连接记录”一致；只有“电量统计”换成主耳的电量
         assertEquals(listOf(100, 60, 20, 5, 70, 68), export.samples.map { it.level })
+        // 主耳电量列就是统计实际采用的数，换主耳那一刻从 5% 换成右耳的 70%
+        assertEquals(listOf(100, 60, 20, 5, 70, 68), export.samples.map { it.masterLevel })
     }
 
     @Test
