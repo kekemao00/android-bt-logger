@@ -5,6 +5,7 @@ import com.xingkeqi.btlogger.domain.battery.BatteryRange
 import com.xingkeqi.btlogger.domain.battery.BatteryReading
 import com.xingkeqi.btlogger.domain.battery.DeviceBatteryHistory
 import com.xingkeqi.btlogger.domain.battery.LevelPoint
+import com.xingkeqi.btlogger.domain.battery.PowerOffTail
 import com.xingkeqi.btlogger.domain.battery.ReadingKind
 import com.xingkeqi.btlogger.domain.battery.availableChannels
 import com.xingkeqi.btlogger.domain.battery.buildBatteryChannelOverview
@@ -16,6 +17,8 @@ import com.xingkeqi.btlogger.domain.battery.computeDrainStats
 import com.xingkeqi.btlogger.domain.battery.LevelStep
 import com.xingkeqi.btlogger.domain.battery.lastPointAtOrBefore
 import com.xingkeqi.btlogger.domain.battery.levelStepAt
+import com.xingkeqi.btlogger.domain.battery.masterEarOf
+import com.xingkeqi.btlogger.domain.battery.masterEarsOf
 import com.xingkeqi.btlogger.domain.battery.nearestPointIndex
 import com.xingkeqi.btlogger.domain.battery.splitBatterySessions
 import org.junit.Assert.assertEquals
@@ -125,7 +128,8 @@ class BatteryAnalyticsTest {
             )
         )!!
 
-        assertEquals(30, stats.consumed)
+        // 净消耗：第二段 100 → 95，回升的 5% 不重复计入
+        assertEquals(25, stats.consumed)
         assertEquals(2 * hour, stats.trackedMillis)
         // 第二段的测速区间从第一次跳档（90%）开始，之后只有回升，不计下降也不计时长
         assertEquals(20.0, stats.ratePerHour!!, 1e-9)
@@ -133,13 +137,62 @@ class BatteryAnalyticsTest {
     }
 
     @Test
+    fun computeDrainStats_splitsAtMasterEarSwitchAndUsesLongestRun() {
+        // 系统上报在主耳换人时从一只耳的 1% 跳到另一只的 18%：两段不是同一只耳机的掉电
+        val switched = computeDrainStats(
+            listOf(
+                listOf(
+                    LevelPoint(t0, 100), LevelPoint(t0 + 60 * minute, 80),
+                    LevelPoint(t0 + 120 * minute, 60), LevelPoint(t0 + 180 * minute, 40),
+                    LevelPoint(t0 + 240 * minute, 20), LevelPoint(t0 + 300 * minute, 1),
+                    // 换主耳：另一只耳机还有 18%
+                    LevelPoint(t0 + 330 * minute, 18), LevelPoint(t0 + 360 * minute, 17)
+                )
+            )
+        )!!
+
+        // 净消耗是首末之差，不会出现 100 + 17 = 117
+        assertEquals(83, switched.consumed)
+        // 速率只取时间最长的连续下降段（100 → 1，5 小时），不用后半段凑数
+        assertEquals(99.0 * 60 / 300, switched.ratePerHour!!, 1e-9)
+        assertEquals(t0, switched.rateStartTime)
+        assertEquals(t0 + 300 * minute, switched.rateEndTime)
+    }
+
+    @Test
+    fun computeDrainStats_countsFullChargePlateau() {
+        // 满电开测：100% 坚持了 24 分钟才掉到 90%（连接时就在这一档的开头，不是半档）
+        val stats = computeDrainStats(
+            listOf(listOf(100 to 0, 90 to 24, 80 to 60).map { (level, at) -> LevelPoint(t0 + at * minute, level) })
+        )!!
+
+        assertEquals(20, stats.consumed)
+        // 区间 0 → 60 分，净降 20%；砍掉满电保持段会算成 20% / 36 分 = 33%/h，续航少 2 小时
+        assertEquals(20.0, stats.ratePerHour!!, 1e-9)
+        assertEquals(t0, stats.rateStartTime)
+        assertEquals(t0 + 60 * minute, stats.rateEndTime)
+    }
+
+    @Test
+    fun computeDrainStats_ignoresOnePercentBlip() {
+        // 1% 的抖动回升不切段，也不把这一档重复计成两次下降
+        val stats = computeDrainStats(
+            listOf(listOf(80 to 0, 70 to 30, 71 to 40, 60 to 70).map { (level, at) -> LevelPoint(t0 + at * minute, level) })
+        )!!
+
+        assertEquals(20, stats.consumed)
+        // 区间仍是第一次变化（70%，30 分）到最后一次（60%，70 分）
+        assertEquals(15.0, stats.ratePerHour!!, 1e-9)
+    }
+
+    @Test
     fun computeDrainStats_measuresBetweenLevelChanges() {
-        // 连接时停在 100% 这一档的中间：整段计算会得到 30% / 2.5h = 12%/h，跳档之间才是真实的 10%/h
+        // 连接时停在 87% 这一档的中间：整段计算会得到 27% / 2.5h = 10.8%/h，跳档之间才是真实的 10%/h
         val midStep = computeDrainStats(
-            listOf(listOf(100 to 0, 90 to 30, 80 to 90, 70 to 150).map { (level, at) -> LevelPoint(t0 + at * minute, level) })
+            listOf(listOf(87 to 0, 80 to 30, 70 to 90, 60 to 150).map { (level, at) -> LevelPoint(t0 + at * minute, level) })
         )!!
         assertEquals(10.0, midStep.ratePerHour!!, 1e-9)
-        assertEquals(30, midStep.consumed)
+        assertEquals(27, midStep.consumed)
         assertEquals(150 * minute, midStep.trackedMillis)
 
         // 最后一次跳档之后到断开没有下降，也不计入
@@ -148,7 +201,8 @@ class BatteryAnalyticsTest {
         )!!
         assertEquals(10.0, tail.ratePerHour!!, 1e-9)
 
-        // 区间内的回升（充电）不计下降也不计时长
+        // 区间内的回升（充电）不计下降也不计时长：95@70 之后又用了 60 分钟才降，不是单点毛刺，
+        // 仍按“换主耳/回充”切段，取更长的后一段 85%（130 分）→ 75%（190 分）
         val charging = computeDrainStats(
             listOf(listOf(100 to 0, 90 to 60, 95 to 70, 85 to 130, 75 to 190).map { (level, at) -> LevelPoint(t0 + at * minute, level) })
         )!!
@@ -157,6 +211,47 @@ class BatteryAnalyticsTest {
         // 只有一次跳档时退回整段
         val single = computeDrainStats(listOf(listOf(LevelPoint(t0, 100), LevelPoint(t0 + 40 * minute, 90))))!!
         assertEquals(15.0, single.ratePerHour!!, 1e-9)
+    }
+
+    @Test
+    fun computeDrainStats_creditsLastBandWhenPoweredOff() {
+        // Clip2 只有系统上报（10% 一档）：3 小时 36 分掉到 10%，又在 10% 这一档里撑了 23 分钟后断开
+        val points = listOf(
+            100 to 0, 90 to 24, 80 to 48, 70 to 72, 60 to 96,
+            50 to 120, 40 to 144, 30 to 168, 20 to 192, 10 to 216
+        ).map { (level, at) -> LevelPoint(t0 + at * minute, level) }
+        val endTime = t0 + 239 * minute
+
+        // 不补末档：区间停在最后一次跳档，净降 90%，把 10% 那一档的时间白白丢掉
+        val measured = computeDrainStats(listOf(points))!!
+        assertEquals(90, measured.rateDrop)
+        assertEquals(t0 + 216 * minute, measured.rateEndTime)
+
+        // 补末档：区间算到断开，末档按用满计，净降 100%；满电续航就是断开那一刻的整段时间
+        val poweredOff = computeDrainStats(listOf(points), PowerOffTail(endTime = endTime, step = 10))!!
+        assertEquals(100, poweredOff.rateDrop)
+        assertEquals(endTime, poweredOff.rateEndTime)
+        assertEquals(endTime - t0, poweredOff.rateWindowMillis)
+        assertEquals(239 * minute, poweredOff.estimatedFullRuntimeMillis)
+        // 累计消耗仍是读到的首末之差，末档是推断的，不写成 0%
+        assertEquals(90, poweredOff.consumed)
+        assertEquals(10, poweredOff.endLevel)
+    }
+
+    @Test
+    fun computeDrainStats_doesNotCreditLastBandWhenTheRunEndsEarly() {
+        // 换主耳：最长下降段在 1% 收尾，后面是另一只耳机的 18%，这不是关机
+        val points = listOf(
+            LevelPoint(t0, 100), LevelPoint(t0 + 60 * minute, 80),
+            LevelPoint(t0 + 120 * minute, 60), LevelPoint(t0 + 180 * minute, 40),
+            LevelPoint(t0 + 240 * minute, 20), LevelPoint(t0 + 300 * minute, 1),
+            LevelPoint(t0 + 330 * minute, 18), LevelPoint(t0 + 360 * minute, 17)
+        )
+        val stats = computeDrainStats(listOf(points), PowerOffTail(endTime = t0 + 390 * minute, step = 10))!!
+
+        assertEquals(99, stats.rateDrop)
+        assertEquals(99.0 * 60 / 300, stats.ratePerHour!!, 1e-9)
+        assertEquals(t0 + 300 * minute, stats.rateEndTime)
     }
 
     @Test
@@ -350,6 +445,57 @@ class BatteryAnalyticsTest {
     private fun earbuds(at: Long, kind: ReadingKind, headset: Int?, left: Int?, right: Int?) =
         BatteryReading(t0 + at * minute, kind, headset, leftLevel = left, rightLevel = right)
 
+    @Test
+    fun masterEarOf_followsSystemLevelAndSurvivesEarGoingOffline() {
+        // 系统上报 95，左耳 95、右耳 100：跟左耳
+        assertEquals(BatteryChannel.LEFT, masterEarOf(earbuds(0, ReadingKind.SAMPLE, 95, 95, 100), previous = null))
+        // 系统上报与两只都对不上（上报停更）：沿用上一次
+        assertEquals(BatteryChannel.LEFT, masterEarOf(earbuds(0, ReadingKind.SAMPLE, 10, 4, 7), previous = BatteryChannel.LEFT))
+        // 换主耳：系统上报跳到右耳的 40
+        assertEquals(BatteryChannel.RIGHT, masterEarOf(earbuds(0, ReadingKind.SAMPLE, 40, 5, 40), previous = BatteryChannel.LEFT))
+        // 左耳放回充电仓、只剩右耳在报：系统上报对不上右耳时沿用，不把“少了一只耳”记成掉电
+        assertEquals(BatteryChannel.LEFT, masterEarOf(earbuds(0, ReadingKind.SAMPLE, 5, null, 40), previous = BatteryChannel.LEFT))
+        assertEquals(BatteryChannel.RIGHT, masterEarOf(earbuds(0, ReadingKind.SAMPLE, 39, null, 40), previous = BatteryChannel.LEFT))
+        // 没有系统上报就没有主耳
+        assertNull(masterEarOf(earbuds(0, ReadingKind.SAMPLE, null, 5, 40), previous = BatteryChannel.LEFT))
+        // 测试固件的主从字节优先于电量比对
+        assertEquals(
+            BatteryChannel.RIGHT,
+            masterEarOf(earbuds(0, ReadingKind.SAMPLE, 95, 95, 100).copy(primaryEar = BatteryChannel.RIGHT), null)
+        )
+    }
+
+    @Test
+    fun masterEarsOf_widensToleranceForTenPercentSystemReports() {
+        // 系统上报 10% 一档、耳朵 1% 一档：系统 60 时左耳 56、右耳 57，两者都在一档以内，不能来回跳
+        val tenPercentSteps = listOf(
+            earbuds(0, ReadingKind.SAMPLE, 100, 100, 100),
+            earbuds(30, ReadingKind.SAMPLE, 90, 88, 87),
+            earbuds(60, ReadingKind.SAMPLE, 80, 77, 78),
+            earbuds(90, ReadingKind.SAMPLE, 70, 66, 67),
+            earbuds(120, ReadingKind.SAMPLE, 60, 56, 59)
+        )
+
+        assertEquals(
+            listOf(BatteryChannel.LEFT, BatteryChannel.LEFT, BatteryChannel.LEFT, BatteryChannel.LEFT, BatteryChannel.LEFT),
+            masterEarsOf(tenPercentSteps)
+        )
+    }
+
+    @Test
+    fun computeDrainStats_ignoresSinglePointSpike() {
+        // 系统上报单点从 30 跳到 33 又落回 30：不是换主耳，不能把测速区间切断
+        val stats = computeDrainStats(
+            listOf(listOf(80 to 0, 70 to 60, 60 to 120, 50 to 180, 40 to 240, 30 to 300, 33 to 301, 30 to 305, 1 to 360)
+                .map { (level, at) -> LevelPoint(t0 + at * minute, level) })
+        )!!
+
+        assertEquals(79, stats.consumed)
+        // 毛刺去掉后整段仍是一次连续下降：70%（60 分）→ 1%（360 分），69% / 5 小时
+        assertEquals(69.0 / 5, stats.ratePerHour!!, 1e-9)
+        assertEquals(t0 + 360 * minute, stats.rateEndTime)
+    }
+
     private val earbudReadings = listOf(
         earbuds(0, ReadingKind.SESSION_START, null, null, null),
         earbuds(1, ReadingKind.SAMPLE, 100, 100, 100),
@@ -374,9 +520,9 @@ class BatteryAnalyticsTest {
 
         assertEquals(BatteryChannel.LEFT, overview.selected)
         assertEquals(listOf(BatteryChannel.LEFT, BatteryChannel.RIGHT), overview.plotted)
-        // 左耳：95%（20 分）→ 90%（40 分），右耳：95%（30 分）→ 90%（60 分）
-        assertEquals(15.0, overview.overview.stats!!.ratePerHour!!, 1e-9)
-        assertEquals(10.0, overview.overviews.getValue(BatteryChannel.RIGHT).stats!!.ratePerHour!!, 1e-9)
+        // 左耳从满电开始：100%（1 分）→ 90%（40 分），满电保持段计入；右耳：100%（1 分）→ 90%（60 分）
+        assertEquals(600.0 / 39, overview.overview.stats!!.ratePerHour!!, 1e-9)
+        assertEquals(600.0 / 59, overview.overviews.getValue(BatteryChannel.RIGHT).stats!!.ratePerHour!!, 1e-9)
         assertEquals(listOf(100, 95, 95, 90, 90, 90), overview.overview.sessions.single().headset.map { it.level })
     }
 
@@ -393,7 +539,8 @@ class BatteryAnalyticsTest {
         assertEquals(BatteryChannel.HEADSET, system.selected)
         // 选中系统上报时只画它，不与左右耳叠加
         assertEquals(listOf(BatteryChannel.HEADSET), system.plotted)
-        assertEquals(15.0, system.overview.stats!!.ratePerHour!!, 1e-9)
+        // 系统上报跟左耳，取值与左耳一致：100%（1 分）→ 90%（40 分）
+        assertEquals(600.0 / 39, system.overview.stats!!.ratePerHour!!, 1e-9)
     }
 
     @Test

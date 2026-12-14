@@ -66,6 +66,7 @@ import com.xingkeqi.btlogger.ui.components.LineIcons
 import com.xingkeqi.btlogger.ui.components.WmIconButton
 import com.xingkeqi.btlogger.ui.dialogs.ConfirmDeleteDialog
 import com.xingkeqi.btlogger.ui.dialogs.FixedVolumeDialog
+import com.xingkeqi.btlogger.ui.dialogs.TestProfileDialog
 import com.xingkeqi.btlogger.ui.dialogs.KeepAliveDialog
 import com.xingkeqi.btlogger.ui.dialogs.UpdateDialogs
 import com.xingkeqi.btlogger.update.ApkInstaller
@@ -146,10 +147,12 @@ fun BtLoggerApp(
     val compareOpen by viewModel.compareOpen.collectAsState()
     val batteryComparison by viewModel.batteryComparison.collectAsState()
     val keepAliveState by viewModel.keepAliveState.collectAsState()
+    val testProfile by viewModel.testProfile.collectAsState()
 
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var showVolumeDialog by rememberSaveable { mutableStateOf(false) }
     var showKeepAliveDialog by rememberSaveable { mutableStateOf(false) }
+    var showTestProfileDialog by rememberSaveable { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
     var lastBackPressAt by remember { mutableStateOf(0L) }
@@ -258,6 +261,7 @@ fun BtLoggerApp(
                 onClearAll = { pendingConfirm = PendingConfirm.ClearAll },
                 onCheckUpdate = { viewModel.checkUpdate(manual = true) },
                 onOpenKeepAlive = openKeepAlive,
+                onOpenTestProfile = { showTestProfileDialog = true },
                 onClearDeviceRecords = { device -> pendingConfirm = PendingConfirm.ClearDeviceRecords(device) }
             )
 
@@ -369,6 +373,14 @@ fun BtLoggerApp(
         )
     }
 
+    if (showTestProfileDialog) {
+        TestProfileDialog(
+            profile = testProfile,
+            onSave = viewModel::setTestProfile,
+            onDismiss = { showTestProfileDialog = false }
+        )
+    }
+
     UpdateDialogs(
         state = updateState,
         onUpdateNow = viewModel::startDownload,
@@ -403,6 +415,7 @@ private fun AppTopBar(
     onClearAll: () -> Unit,
     onCheckUpdate: () -> Unit,
     onOpenKeepAlive: () -> Unit,
+    onOpenTestProfile: () -> Unit,
     onClearDeviceRecords: (DeviceInfo) -> Unit
 ) {
     val colors = BtTheme.colors
@@ -525,6 +538,14 @@ private fun AppTopBar(
                         onClick = {
                             onShowOverflowChange(false)
                             onOpenKeepAlive()
+                        }
+                    )
+                    MenuItem(
+                        text = stringResource(id = R.string.action_test_profile),
+                        icon = LineIcons.Clipboard,
+                        onClick = {
+                            onShowOverflowChange(false)
+                            onOpenTestProfile()
                         }
                     )
                     MenuItem(

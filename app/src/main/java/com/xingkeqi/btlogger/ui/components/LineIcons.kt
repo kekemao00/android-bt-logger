@@ -110,6 +110,15 @@ object LineIcons {
         )
     }
     val ChartLine by lazy { lineIcon("ChartLine", "M3 3v16a2 2 0 0 0 2 2h16", "m19 9-5 5-4-4-3 3") }
+    val Clipboard by lazy {
+        lineIcon(
+            "Clipboard",
+            "M9 4h6v3H9z",
+            "M15 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2",
+            "M9 12h6",
+            "M9 16h4"
+        )
+    }
     val RotateCcw by lazy {
         lineIcon("RotateCcw", "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5")
     }

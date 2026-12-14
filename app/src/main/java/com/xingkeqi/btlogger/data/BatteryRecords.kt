@@ -33,7 +33,9 @@ fun RecordInfo.toBatteryReading(): BatteryReading = BatteryReading(
     isPlaying = isPlaying == 1,
     leftLevel = leftBatteryLevel.takeIf { it in 0..100 },
     rightLevel = rightBatteryLevel.takeIf { it in 0..100 },
-    caseLevel = caseBatteryLevel.takeIf { it in 0..100 }
+    caseLevel = caseBatteryLevel.takeIf { it in 0..100 },
+    // 测试固件的主从字节是权威信息；正式版固件没有，由电量比对推断
+    primaryEar = primaryEar()
 )
 
 fun BatteryRecordRow.toBatteryReading(): BatteryReading = BatteryReading(

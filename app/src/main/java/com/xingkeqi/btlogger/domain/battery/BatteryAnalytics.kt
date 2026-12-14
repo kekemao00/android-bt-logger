@@ -1,5 +1,7 @@
 package com.xingkeqi.btlogger.domain.battery
 
+import kotlin.math.abs
+
 /**
  * 耳机电量分析（纯 Kotlin，不依赖 Android 与 Room）。
  *
@@ -21,6 +23,7 @@ enum class ReadingKind { SESSION_START, SESSION_END, SAMPLE }
  * @param leftLevel SOUNDPEATS 私有协议读到的左耳电量；未开启读取或左耳不在线时为 null
  * @param rightLevel 同上，右耳
  * @param caseLevel 同上，充电仓；只用于导出，不参与曲线
+ * @param primaryEar 系统上报跟的是哪只耳朵：测试固件的主从字节、或按电量比对推断；不知道时为 null
  */
 data class BatteryReading(
     val timestamp: Long,
@@ -30,7 +33,8 @@ data class BatteryReading(
     val isPlaying: Boolean = false,
     val leftLevel: Int? = null,
     val rightLevel: Int? = null,
-    val caseLevel: Int? = null
+    val caseLevel: Int? = null,
+    val primaryEar: BatteryChannel? = null
 )
 
 /**
@@ -64,6 +68,104 @@ fun availableChannels(readings: List<BatteryReading>): List<BatteryChannel> =
 data class LevelPoint(val timestamp: Long, val level: Int)
 
 /**
+ * 系统上报与主耳电量允许的偏差。系统上报和私有协议读数是同一只耳机的两个来源，
+ * 采样时刻不同会有 1~2% 的错位；再大就说明这一条系统上报已经不是那只耳朵了（切主耳、上报停更）。
+ *
+ * 系统上报按 10% 一档上传时（如 Clip2），这只耳朵的真实电量可以是 10~19 之间的任何值，
+ * 比对容差要放宽到一档，见 [systemToleranceOf]。
+ */
+private const val MASTER_MATCH_TOLERANCE = 2
+
+/**
+ * 这一条记录的系统上报跟的是哪只耳朵。
+ *
+ * Why: 系统蓝牙只上报主耳，主耳一旦换到另一只，系统上报的曲线就会从一只耳机的低电量跳到另一只的较高电量。
+ * 直接当成“掉电”会把两只耳机的消耗加在一起，算出的速率偏高、满电续航偏短（实测 9.2h vs 真实约 10.8h）。
+ *
+ * @param previous 上一条已知的主耳，用于无法判断时沿用
+ * @param tolerance 系统上报与耳朵电量允许的偏差
+ * @return 主耳；这条记录没有系统上报、或没有左右耳数据且没有主从信息时为 null
+ */
+fun masterEarOf(
+    reading: BatteryReading,
+    previous: BatteryChannel?,
+    tolerance: Int = MASTER_MATCH_TOLERANCE
+): BatteryChannel? {
+    reading.primaryEar?.let { return it }
+    // 没有系统上报就没有“跟着哪只耳朵”这回事：不要沿用上一次的主耳去补一个电量出来
+    val system = reading.headsetLevel?.takeIf(::isValidLevel) ?: return null
+    val left = reading.leftLevel?.takeIf(::isValidLevel)
+    val right = reading.rightLevel?.takeIf(::isValidLevel)
+    return when {
+        left != null && right != null -> {
+            val leftDiff = abs(system - left)
+            val rightDiff = abs(system - right)
+            when {
+                leftDiff <= tolerance && rightDiff > tolerance -> BatteryChannel.LEFT
+                rightDiff <= tolerance && leftDiff > tolerance -> BatteryChannel.RIGHT
+                leftDiff <= tolerance && rightDiff <= tolerance ->
+                    previous ?: if (leftDiff <= rightDiff) BatteryChannel.LEFT else BatteryChannel.RIGHT
+                // 与两只都对不上：系统上报停更（例如一直停在 10%），沿用上一次的主耳
+                else -> previous
+            }
+        }
+        // 只有一只在线：系统上报通常就是它，但也要对得上电量；对不上多半是另一只（已离线）的最后一次上报，
+        // 沿用上一次的主耳，避免“一只耳放回充电仓”被记成掉电再回升
+        left != null || right != null -> {
+            val only = left ?: right!!
+            val onlyChannel = if (left != null) BatteryChannel.LEFT else BatteryChannel.RIGHT
+            if (abs(system - only) <= tolerance) onlyChannel else previous
+        }
+        else -> previous
+    }
+}
+
+/**
+ * 系统上报的档位决定的比对容差。
+ *
+ * Why: Clip2 的系统上报 10% 一档、左右耳 1% 一档，系统显示 10% 时这只耳可能是 10~19%；
+ * 若仍按 2% 比对，就会在两只耳朵之间来回误判主耳（实测主耳序列 左→右→左→右）。
+ *
+ * @return 10% 一档时为 9，1% 一档时为 2
+ */
+private fun systemToleranceOf(readings: List<BatteryReading>): Int {
+    val levels = readings.mapNotNull { it.headsetLevel?.takeIf(::isValidLevel) }.distinct().sorted()
+    val step = levels.zipWithNext { a, b -> b - a }.filter { it > 0 }.minOrNull() ?: 1
+    return if (step >= 5) step - 1 else MASTER_MATCH_TOLERANCE
+}
+
+/**
+ * 逐条推断主耳，按时间顺序沿用上一次的判断。
+ *
+ * @param readings 按时间升序
+ * @return 与 [readings] 一一对应的主耳
+ */
+fun masterEarsOf(readings: List<BatteryReading>): List<BatteryChannel?> {
+    val tolerance = systemToleranceOf(readings)
+    var previous: BatteryChannel? = null
+    return readings.map { reading ->
+        masterEarOf(reading, previous, tolerance).also { if (it != null) previous = it }
+    }
+}
+
+/**
+ * 系统上报改成主耳的电量。
+ *
+ * Why: 系统上报可能比私有协议读数滞后（实测有 40 分钟一直停在 10% 的），也可能主耳刚换人；
+ * 统一取主耳的电量，曲线与统计才和左耳、右耳两张表对得上。原始的系统上报值仍在“连接记录”里。
+ */
+fun BatteryReading.withMasterLevel(master: BatteryChannel?): BatteryReading {
+    val level = master?.let { levelOf(it) }
+    return if (level == null) copy(primaryEar = master) else copy(primaryEar = master, headsetLevel = level)
+}
+
+/** 整段记录的系统上报改成主耳的电量，见 [withMasterLevel] */
+fun List<BatteryReading>.withMasterEar(): List<BatteryReading> {
+    val masters = masterEarsOf(this)
+    return mapIndexed { index, reading -> reading.withMasterLevel(masters[index]) }
+}
+
+/**
  * 一次连接：最近一次断开后的首条记录到对应的断开记录。
  *
  * 耳机电量只在变化时记录，最后一个电量一直有效到 [endTime]：已断开时是断开时间，
@@ -86,6 +188,9 @@ data class BatterySession(
         reading.headsetLevel?.takeIf(::isValidLevel)?.let { LevelPoint(reading.timestamp, it) }
     }
 
+    /** 这一段里系统上报跟过的主耳，按先后顺序去重；没有主从信息时为空 */
+    val masterEars: List<BatteryChannel> = readings.mapNotNull { it.primaryEar }.distinct()
+
     /**
      * 最后一个电量保持到何时。
      *
@@ -103,14 +208,16 @@ data class BatterySession(
 /**
  * 掉电统计。
  *
- * 平均掉电速率 = 测速区间内的下降 ÷ 测速区间时长，见 [computeDrainStats]。
+ * 平均掉电速率 = 测速区间内的净下降 ÷ 测速区间时长，见 [computeDrainStats]。
  * 测速区间不足 [MIN_RATE_WINDOW_MILLIS] 或没有下降时速率为 null，界面显示“数据不足”，
  * 避免开头几分钟给出离谱的估算。
  *
- * @param consumed 累计消耗的百分点（全部下降之和，中途回升不抵扣）
+ * @param consumed 净消耗的百分点：首末电量之差；中途回升（换主耳、回充）不重复计入，不会超过 100
  * @param trackedMillis 记录时长：各段首尾实测点的时间差之和，不含断开期间
- * @param rateDrop 测速区间内的下降百分点
+ * @param rateDrop 测速区间内的净下降百分点
  * @param rateWindowMillis 测速区间时长
+ * @param rateStartTime 测速区间起点；没有可用区间时与 [startTime] 相同
+ * @param rateEndTime 测速区间终点；没有可用区间时与 [endTime] 相同
  */
 data class DrainStats(
     val startLevel: Int,
@@ -121,7 +228,9 @@ data class DrainStats(
     val trackedMillis: Long,
     val sampleCount: Int,
     val rateDrop: Int = consumed,
-    val rateWindowMillis: Long = trackedMillis
+    val rateWindowMillis: Long = trackedMillis,
+    val rateStartTime: Long = startTime,
+    val rateEndTime: Long = endTime
 ) {
     /** 平均掉电速率（%/小时） */
     val ratePerHour: Double? =
@@ -247,44 +356,46 @@ fun splitBatterySessions(readings: List<BatteryReading>, now: Long? = null): Lis
 /**
  * 计算若干段曲线合在一起的掉电统计；各段之间（断开期间）不计时、不计消耗。
  *
- * 测速区间：一段里有至少两次电量变化、且首末两次变化相隔不少于 [MIN_RATE_WINDOW_MILLIS] 时，
- * 只取“第一次变化 → 最后一次变化”；否则取整段。区间内电量回升（充电）的那几段既不计下降也不计时长。
+ * 测速区间：
+ * - 先按“明显回升”把一段切成若干连续下降段（回升多半是换了主耳或回充，前后已不是同一只耳机的掉电），
+ *   只取其中时间最长的一段参与测速，其余不与它相加；
+ * - 1~2% 的抖动回升不切段，直接抵消；
+ * - 这一段里有至少两次电量变化、且首末两次变化相隔不少于 [MIN_RATE_WINDOW_MILLIS] 时，
+ *   只取“第一次变化 → 最后一次变化”；否则取整段。唯一例外是这一段从 100% 开始：
+ *   满电保持的那段时间真实在掉电，一并计入。
  *
  * Why: 耳机多为 10% 一档上报，连接时刻（或时间范围的起点）往往落在某一档的中间，
  * 用整段计算会把这一档的 10% 记在不到一档的时间上，速率偏高；最后一次变化之后到断开的时间又没有下降，
  * 速率偏低。两台相同的耳机只因连接时机不同就会算出不同的续航。从一次跳档量到另一次跳档，
- * 两端都落在档位边界上，才是这段时间真实的掉电速度。
+ * 两端都落在档位边界上，才是这段时间真实的掉电速度。但从满电开测时开头这一档不是“半档”：
+ * 100% 坚持了 24 分钟的耳机，砍掉这 24 分钟就把满电续航算短了约 25 分钟。
  *
+ * 10% 一档的设备由 [tail] 补末档：最后一条上报就在末档的档首（10%），区间算到断开、这一档按用满计。
+ *
+ * @param tail 末档推断关机的补正，见 [PowerOffTail]；只对最后一轮真正的收尾生效
  * @return 没有任何实测点时为 null
  */
-fun computeDrainStats(segments: List<List<LevelPoint>>): DrainStats? {
+fun computeDrainStats(segments: List<List<LevelPoint>>, tail: PowerOffTail? = null): DrainStats? {
     val nonEmpty = segments.filter { it.isNotEmpty() }
     if (nonEmpty.isEmpty()) return null
     var consumed = 0
     var tracked = 0L
     var rateDrop = 0
     var rateWindow = 0L
-    nonEmpty.forEach { points ->
-        points.zipWithNext { previous, next ->
-            consumed += (previous.level - next.level).coerceAtLeast(0)
-        }
+    var rateStart = Long.MAX_VALUE
+    var rateEnd = Long.MIN_VALUE
+    nonEmpty.forEachIndexed { index, points ->
+        // 净消耗：首末之差。回升不重复计入，累计消耗不会出现 116% 这种值
+        consumed += (points.first().level - points.last().level).coerceAtLeast(0)
         tracked += points.last().timestamp - points.first().timestamp
-
-        val changes = points.indices.filter { it > 0 && points[it].level != points[it - 1].level }
-        val window = if (
-            changes.size >= 2 &&
-            points[changes.last()].timestamp - points[changes.first()].timestamp >= MIN_RATE_WINDOW_MILLIS
-        ) {
-            points.subList(changes.first(), changes.last() + 1)
-        } else {
-            points
-        }
-        window.zipWithNext { previous, next ->
-            if (next.level <= previous.level) {
-                rateDrop += previous.level - next.level
-                rateWindow += next.timestamp - previous.timestamp
-            }
-        }
+        val run = longestDrain(points)
+        // 末档只在真正的收尾处补：最长下降段没走到段末（如换主耳后换成了另一只耳机）时不补
+        val appliedTail = tail?.takeIf { index == nonEmpty.lastIndex && run.last().timestamp == points.last().timestamp }
+        val window = rateWindowOf(run, appliedTail)
+        rateDrop += window.drop
+        rateWindow += window.end - window.start
+        rateStart = minOf(rateStart, window.start)
+        rateEnd = maxOf(rateEnd, window.end)
     }
     val first = nonEmpty.first().first()
     val last = nonEmpty.last().last()
@@ -297,7 +408,109 @@ fun computeDrainStats(segments: List<List<LevelPoint>>): DrainStats? {
         trackedMillis = tracked,
         sampleCount = nonEmpty.sumOf { it.size },
         rateDrop = rateDrop,
-        rateWindowMillis = rateWindow
+        rateWindowMillis = rateWindow,
+        rateStartTime = if (rateWindow > 0L) rateStart else first.timestamp,
+        rateEndTime = if (rateWindow > 0L) rateEnd else last.timestamp
+    )
+}
+
+/** 回升超过这个百分点就视为换主耳或回充，不与前面的下降段合并测速 */
+private const val DISCONTINUITY_LEVEL = 3
+
+/**
+ * 这一段的末档推断关机补正，交给 [computeDrainStats]；连接未结束或末档不够低时为 null。
+ *
+ * Why: 10% 一档上报的设备（只有系统上报、未开左右耳读取）断开时最后一条就是 10%，
+ * 不补这一档就会把一次完整的关机测试记成“中途断开”，满电续航也偏短。
+ */
+fun BatterySession.powerOffTail(): PowerOffTail? =
+    if (headset.isEmpty()) null else powerOffTailOf(headset.map { it.level }, ended, endTime)
+
+/**
+ * 测速区间：起止时间与区间内的净下降。
+ */
+private class RateWindow(val start: Long, val end: Long, val drop: Int)
+
+/**
+ * 切出时间最长的连续下降段。
+ *
+ * Why: 系统上报只在主耳变化时跳变——一只耳掉到 1% 后另一只还有 16~18%，这一段是另一只耳机的掉电；
+ * 与前面相加会把速率抬高约 5%，满电续航从 9.9h 压到 9.2h。
+ */
+private fun longestDrain(points: List<LevelPoint>): List<LevelPoint> {
+    val clean = withoutSpikes(points)
+    val runs = mutableListOf<MutableList<LevelPoint>>()
+    var run = mutableListOf(clean.first())
+    clean.drop(1).forEach { point ->
+        if (point.level - run.last().level >= DISCONTINUITY_LEVEL) {
+            runs += run
+            run = mutableListOf(point)
+        } else {
+            run += point
+        }
+    }
+    runs += run
+    return runs.maxByOrNull { it.last().timestamp - it.first().timestamp } ?: clean
+}
+
+/**
+ * 去掉单点上跳后立刻回来的毛刺。
+ *
+ * Why: 实测有一条系统上报 30% → 33% → 30%（四分钟内），这不是换主耳也没有多掉电，
+ * 但会被当成“明显回升”切断测速区间，把 Air6 Pro 右耳的满电续航从 10.7h 压到 9.5h。
+ * 判据是跳升后很快落回不高于跳升前的电量；真的换了主耳不会马上回到原来的电量。
+ */
+private fun withoutSpikes(points: List<LevelPoint>): List<LevelPoint> {
+    if (points.size < 3) return points
+    val kept = mutableListOf(points.first())
+    var index = 1
+    while (index < points.size) {
+        val point = points[index]
+        val previous = kept.last()
+        val next = points.getOrNull(index + 1)
+        val isSpike = next != null &&
+            point.level - previous.level >= DISCONTINUITY_LEVEL &&
+            next.level <= previous.level &&
+            next.timestamp - point.timestamp <= SPIKE_MAX_MILLIS
+        if (!isSpike) kept += point
+        index++
+    }
+    return kept
+}
+
+/** 单点毛刺允许的持续时间：超过它更像是真实回充，按切段处理 */
+private const val SPIKE_MAX_MILLIS = 5 * 60_000L
+
+/**
+ * 一段连续下降里的测速区间，见 [computeDrainStats]。
+ *
+ * @param tail 末档推断关机：区间终点算到断开，末档按用满一档补回净降
+ */
+private fun rateWindowOf(points: List<LevelPoint>, tail: PowerOffTail? = null): RateWindow {
+    val changes = points.indices.filter { it > 0 && points[it].level != points[it - 1].level }
+    val window = if (
+        changes.size >= 2 &&
+        points[changes.last()].timestamp - points[changes.first()].timestamp >= MIN_RATE_WINDOW_MILLIS
+    ) {
+        val start = if (points.first().level == FULL_LEVEL) 0 else changes.first()
+        points.subList(start, changes.last() + 1)
+    } else {
+        points
+    }
+    val first = window.first()
+    val last = window.last()
+    if (tail != null && first.level > last.level && last.level in 1..tail.step) {
+        // 最后一条上报在末档的档首：断开时刻才是这一档用完的时候，净降补满这一档
+        return RateWindow(
+            start = first.timestamp,
+            end = maxOf(tail.endTime, last.timestamp),
+            drop = (first.level - (last.level - tail.step)).coerceIn(0, FULL_LEVEL)
+        )
+    }
+    return RateWindow(
+        start = first.timestamp,
+        end = last.timestamp,
+        drop = (first.level - last.level).coerceAtLeast(0)
     )
 }
 
@@ -326,7 +539,8 @@ fun BatterySession.clippedFrom(since: Long, stopAtUnknown: Boolean = false): Bat
         kind = ReadingKind.SAMPLE,
         headsetLevel = carriedHeadset,
         volume = before.lastOrNull()?.volume ?: 0,
-        isPlaying = before.lastOrNull()?.isPlaying ?: false
+        isPlaying = before.lastOrNull()?.isPlaying ?: false,
+        primaryEar = beforeLevels.lastOrNull()?.primaryEar
     )
     return copy(startTime = since, readings = listOf(carried) + after, carriedSince = carriedSince)
 }
@@ -355,7 +569,10 @@ fun buildBatteryOverview(
     return BatteryOverview(
         range = range,
         sessions = selected,
-        stats = computeDrainStats(selected.map { it.headset }),
+        stats = computeDrainStats(
+            selected.map { it.headset },
+            selected.lastOrNull { it.headset.isNotEmpty() }?.powerOffTail()
+        ),
         windowStart = withData.first().startTime,
         windowEnd = withData.last().endTime,
         ongoing = selected.last().let { !it.ended && it.holdEnd(holdStopsAtUnknown) == it.endTime },
@@ -415,8 +632,14 @@ fun buildBatteryChannelOverview(
     val channels = availableChannels(readings)
     val overviews = HashMap<BatteryChannel, BatteryOverview>()
     fun overviewOf(channel: BatteryChannel) = overviews.getOrPut(channel) {
+        // 系统上报就是主耳：主耳换人后这一列会从一只耳朵跳到另一只，先按主耳取值再统计
+        val channelReadings = if (channel == BatteryChannel.HEADSET) {
+            readings.withMasterEar()
+        } else {
+            readings.map { it.forChannel(channel) }
+        }
         buildBatteryOverview(
-            readings = readings.map { it.forChannel(channel) },
+            readings = channelReadings,
             range = range,
             now = now,
             holdStopsAtUnknown = channel != BatteryChannel.HEADSET
@@ -471,7 +694,7 @@ data class ComparisonCandidate(
  * Why: 测完一轮后耳机常会再连一会儿（哪怕十几分钟、电量没掉），只取“最近一次”会把真正的测试挤掉。
  */
 fun pickComparisonSession(sessions: List<BatterySession>): BatterySession? =
-    sessions.lastOrNull { computeDrainStats(listOf(it.headset))?.ratePerHour != null }
+    sessions.lastOrNull { computeDrainStats(listOf(it.headset), it.powerOffTail())?.ratePerHour != null }
         ?: sessions.lastOrNull { session ->
             session.headset.size >= 2 &&
                 session.headset.last().timestamp - session.headset.first().timestamp >= MIN_RATE_WINDOW_MILLIS
@@ -491,7 +714,7 @@ fun buildComparisonCandidates(devices: List<DeviceBatteryHistory>, now: Long? = 
             key = device.key,
             name = device.name,
             session = session,
-            stats = computeDrainStats(listOf(session.headset))
+            stats = computeDrainStats(listOf(session.headset), session.powerOffTail())
         )
     }.sortedByDescending { it.session.startTime }
 
@@ -572,4 +795,6 @@ const val MIN_RATE_WINDOW_MILLIS = 10 * 60_000L
 const val SESSION_MERGE_WINDOW_MILLIS = 2 * 60_000L
 private const val HOUR_MILLIS = 3_600_000L
 private const val DAY_MILLIS = 24 * HOUR_MILLIS
-private const val FULL_LEVEL = 100
+
+/** 满电电量；可验收判定（[SessionAcceptance]）也要用 */
+internal const val FULL_LEVEL = 100

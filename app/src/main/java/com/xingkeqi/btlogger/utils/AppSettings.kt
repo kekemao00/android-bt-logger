@@ -104,6 +104,40 @@ class AppSettings private constructor(context: Context) {
             prefs.edit().putString(KEY_SKIPPED_UPDATE_TAG, value).apply()
         }
 
+    private val _testProfile = MutableStateFlow(
+        TestProfile(
+            sampleId = prefs.getString(KEY_TEST_SAMPLE_ID, null).orEmpty(),
+            firmwareVersion = prefs.getString(KEY_TEST_FIRMWARE_VERSION, null).orEmpty(),
+            volumePercent = prefs.getInt(KEY_TEST_VOLUME_PERCENT, UNSET_TEST_VOLUME).takeIf { it in 0..100 },
+            ancMode = prefs.getString(KEY_TEST_ANC_MODE, null)
+                ?.let { name -> AncMode.entries.firstOrNull { it.name == name } },
+            roomTemperature = prefs.getString(KEY_TEST_ROOM_TEMPERATURE, null).orEmpty(),
+            tester = prefs.getString(KEY_TEST_TESTER, null).orEmpty(),
+            note = prefs.getString(KEY_TEST_NOTE, null).orEmpty()
+        )
+    )
+
+    /**
+     * 续航测试档案：样机编号、固件、设定音量、降噪模式、室温等固定条件。
+     *
+     * Why: 导出时写进“测试信息”页，报告才说清当时是在什么条件下测的；
+     * 前台服务不需要它，只在设置弹框与导出时读取，因此一次性读出、整体保存即可。
+     */
+    val testProfile: StateFlow<TestProfile> = _testProfile.asStateFlow()
+
+    fun setTestProfile(profile: TestProfile) {
+        _testProfile.value = profile
+        prefs.edit()
+            .putString(KEY_TEST_SAMPLE_ID, profile.sampleId)
+            .putString(KEY_TEST_FIRMWARE_VERSION, profile.firmwareVersion)
+            .putInt(KEY_TEST_VOLUME_PERCENT, profile.volumePercent ?: UNSET_TEST_VOLUME)
+            .putString(KEY_TEST_ANC_MODE, profile.ancMode?.name)
+            .putString(KEY_TEST_ROOM_TEMPERATURE, profile.roomTemperature)
+            .putString(KEY_TEST_TESTER, profile.tester)
+            .putString(KEY_TEST_NOTE, profile.note)
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "bt_logger_settings"
         private const val KEY_FIXED_VOLUME_ENABLED = "fixed_volume_enabled"
@@ -113,6 +147,17 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_AUTO_RESUME_PLAYBACK_ENABLED = "auto_resume_playback_enabled"
         private const val KEY_KEEP_ALIVE_SUGGESTION_DISMISSED = "keep_alive_suggestion_dismissed"
+        private const val KEY_TEST_SAMPLE_ID = "test_sample_id"
+        private const val KEY_TEST_FIRMWARE_VERSION = "test_firmware_version"
+        private const val KEY_TEST_VOLUME_PERCENT = "test_volume_percent"
+        private const val KEY_TEST_ANC_MODE = "test_anc_mode"
+        private const val KEY_TEST_ROOM_TEMPERATURE = "test_room_temperature"
+        private const val KEY_TEST_TESTER = "test_tester"
+        private const val KEY_TEST_NOTE = "test_note"
+
+        /** 测试档案里“未填音量”的存储值：SharedPreferences 存不了 null 的 Int */
+        private const val UNSET_TEST_VOLUME = -1
+
         const val DEFAULT_FIXED_VOLUME_PERCENT = 60
 
         @Volatile
