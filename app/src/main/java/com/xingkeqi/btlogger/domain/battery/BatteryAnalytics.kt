@@ -34,8 +34,35 @@ data class BatteryReading(
     val leftLevel: Int? = null,
     val rightLevel: Int? = null,
     val caseLevel: Int? = null,
-    val primaryEar: BatteryChannel? = null
+    val primaryEar: BatteryChannel? = null,
+    /** 主耳的判定依据，见 [MasterEarDecision]；与 [primaryEar] 同时为空 */
+    val primaryEarSource: MasterEarSource? = null
 )
+
+/** 主耳判定的依据，导出时写进“主耳依据”列，避免把推断值当成固件确认值 */
+enum class MasterEarSource(val label: String) {
+    /** 测试固件的主从字节 */
+    FIRMWARE("固件上报"),
+
+    /** 本条的系统的上报电量只与其中一只耳对得上 */
+    EVIDENCE("电量比对"),
+
+    /** 本条没有强证据，由同一连续段内后面的强证据回填 */
+    BACKFILLED("推断回填"),
+
+    /** 本条无法判断，沿用上一次的主耳 */
+    CARRIED("沿用上一次"),
+
+    /** 整台设备从未出现过强证据，按默认规则取左耳 */
+    DEFAULT("默认左耳")
+}
+
+/**
+ * 一条记录的主耳及判定依据。
+ *
+ * @param ear 主耳；没有系统上报或没有任何左右耳数据时为 null
+ */
+data class MasterEarDecision(val ear: BatteryChannel?, val source: MasterEarSource?)
 
 /**
  * 电量来源，声明顺序即界面上的排列顺序。
@@ -134,19 +161,116 @@ private fun systemToleranceOf(readings: List<BatteryReading>): Int {
     return if (step >= 5) step - 1 else MASTER_MATCH_TOLERANCE
 }
 
+/** 单条记录的主耳证据强度 */
+private sealed interface MasterEvidence {
+    data class Strong(val ear: BatteryChannel, val source: MasterEarSource) : MasterEvidence
+    data object Weak : MasterEvidence
+}
+
+private fun evidenceOf(reading: BatteryReading, tolerance: Int): MasterEvidence {
+    reading.primaryEar?.let { return MasterEvidence.Strong(it, MasterEarSource.FIRMWARE) }
+    val system = reading.headsetLevel?.takeIf(::isValidLevel) ?: return MasterEvidence.Weak
+    val left = reading.leftLevel?.takeIf(::isValidLevel)
+    val right = reading.rightLevel?.takeIf(::isValidLevel)
+    return when {
+        left != null && right != null -> {
+            val leftDiff = abs(system - left)
+            val rightDiff = abs(system - right)
+            when {
+                leftDiff <= tolerance && rightDiff > tolerance -> MasterEvidence.Strong(BatteryChannel.LEFT, MasterEarSource.EVIDENCE)
+                rightDiff <= tolerance && leftDiff > tolerance -> MasterEvidence.Strong(BatteryChannel.RIGHT, MasterEarSource.EVIDENCE)
+                else -> MasterEvidence.Weak
+            }
+        }
+        left != null || right != null -> {
+            val only = left ?: right!!
+            val onlyChannel = if (left != null) BatteryChannel.LEFT else BatteryChannel.RIGHT
+            if (abs(system - only) <= tolerance) MasterEvidence.Strong(onlyChannel, MasterEarSource.EVIDENCE)
+            else MasterEvidence.Weak
+        }
+        else -> MasterEvidence.Weak
+    }
+}
+
+private fun BatteryReading.hasEarLevels(): Boolean =
+    leftLevel?.takeIf(::isValidLevel) != null || rightLevel?.takeIf(::isValidLevel) != null
+
 /**
- * 逐条推断主耳，按时间顺序沿用上一次的判断。
+ * 分段边界：连接/断开或某只耳从在线变为离线（入仓、关机）再回来的地方。
+ * 主耳只会在这些事件上改变，所以同一段内可以用后面的强证据回填前面的弱记录。
+ */
+private fun isMasterSegmentBoundary(reading: BatteryReading, previous: BatteryReading?): Boolean {
+    if (previous == null) return true
+    if (reading.kind == ReadingKind.SESSION_START || previous.kind == ReadingKind.SESSION_END) return true
+    return reading.hasEarLevels() != previous.hasEarLevels() ||
+        (reading.leftLevel?.takeIf(::isValidLevel) != null) != (previous.leftLevel?.takeIf(::isValidLevel) != null) ||
+        (reading.rightLevel?.takeIf(::isValidLevel) != null) != (previous.rightLevel?.takeIf(::isValidLevel) != null)
+}
+
+/**
+ * 逐条推断主耳并标出依据，支持用同一连续段内后面的强证据回填前面的弱记录。
+ *
+ * Why: 两耳都 100% 时无法区分主耳，过去只能默认左耳或沿用上一次；一旦之后两耳拉开差距、
+ * 系统上报只对得上其中一只，这一证据同样说明同一段内更早时刻的主耳（段内没有入仓/断开等切换事件）。
+ * 回填只向前推到段首，段内没有任何强证据时仍保底为默认/沿用，并如实标成非证据来源。
+ *
+ * @param readings 按时间升序
+ * @return 与 [readings] 一一对应的主耳与依据
+ */
+fun masterEarDecisionsOf(readings: List<BatteryReading>): List<MasterEarDecision> {
+    val tolerance = systemToleranceOf(readings)
+    val evidences = readings.map { evidenceOf(it, tolerance) }
+    val decisions = arrayOfNulls<MasterEarDecision>(readings.size)
+    var previous: BatteryChannel? = null
+    var start = 0
+    while (start < readings.size) {
+        var end = start + 1
+        while (end < readings.size && !isMasterSegmentBoundary(readings[end], readings[end - 1])) end++
+
+        val firstStrong = (start until end).firstOrNull { evidences[it] is MasterEvidence.Strong }
+        if (firstStrong != null) {
+            val firstEar = (evidences[firstStrong] as MasterEvidence.Strong).ear
+            // 段首到第一条强证据之间：同一段内主耳未变，回填成这条强证据的主耳
+            for (index in start until firstStrong) {
+                val reading = readings[index]
+                val systemValid = reading.headsetLevel?.takeIf(::isValidLevel) != null
+                decisions[index] = if (systemValid && reading.hasEarLevels()) {
+                    MasterEarDecision(firstEar, MasterEarSource.BACKFILLED)
+                } else {
+                    MasterEarDecision(null, null)
+                }
+            }
+            previous = firstEar
+        }
+        for (index in maxOf(start, firstStrong ?: start) until end) {
+            val strong = evidences[index] as? MasterEvidence.Strong
+            if (strong != null) {
+                decisions[index] = MasterEarDecision(strong.ear, strong.source)
+                previous = strong.ear
+            } else {
+                val inferred = masterEarOf(readings[index], previous, tolerance)
+                val source = when {
+                    inferred == null -> null
+                    previous != null && inferred == previous -> MasterEarSource.CARRIED
+                    else -> MasterEarSource.DEFAULT
+                }
+                decisions[index] = MasterEarDecision(inferred, source)
+                if (inferred != null) previous = inferred
+            }
+        }
+        start = end
+    }
+    return decisions.map { it ?: MasterEarDecision(null, null) }
+}
+
+/**
+ * 逐条推断主耳，按时间顺序沿用上一次的判断；分段回填见 [masterEarDecisionsOf]。
  *
  * @param readings 按时间升序
  * @return 与 [readings] 一一对应的主耳
  */
-fun masterEarsOf(readings: List<BatteryReading>): List<BatteryChannel?> {
-    val tolerance = systemToleranceOf(readings)
-    var previous: BatteryChannel? = null
-    return readings.map { reading ->
-        masterEarOf(reading, previous, tolerance).also { if (it != null) previous = it }
-    }
-}
+fun masterEarsOf(readings: List<BatteryReading>): List<BatteryChannel?> =
+    masterEarDecisionsOf(readings).map { it.ear }
 
 /**
  * 系统上报改成主耳的电量。

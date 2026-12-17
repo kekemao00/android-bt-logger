@@ -17,6 +17,8 @@ import com.xingkeqi.btlogger.domain.battery.computeDrainStats
 import com.xingkeqi.btlogger.domain.battery.LevelStep
 import com.xingkeqi.btlogger.domain.battery.lastPointAtOrBefore
 import com.xingkeqi.btlogger.domain.battery.levelStepAt
+import com.xingkeqi.btlogger.domain.battery.MasterEarSource
+import com.xingkeqi.btlogger.domain.battery.masterEarDecisionsOf
 import com.xingkeqi.btlogger.domain.battery.masterEarOf
 import com.xingkeqi.btlogger.domain.battery.masterEarsOf
 import com.xingkeqi.btlogger.domain.battery.nearestPointIndex
@@ -462,6 +464,71 @@ class BatteryAnalyticsTest {
         assertEquals(
             BatteryChannel.RIGHT,
             masterEarOf(earbuds(0, ReadingKind.SAMPLE, 95, 95, 100).copy(primaryEar = BatteryChannel.RIGHT), null)
+        )
+    }
+
+    @Test
+    fun masterEarDecisions_backfillLeadingWeakRowsWithinSegment() {
+        // 前两条两耳都是 100，无法区分；第三条系统上报只对得上右耳，把同段前面的弱记录也回填成右耳
+        val readings = listOf(
+            earbuds(0, ReadingKind.SESSION_START, 100, 100, 100),
+            earbuds(1, ReadingKind.SAMPLE, 100, 100, 100),
+            earbuds(2, ReadingKind.SAMPLE, 95, 100, 95),
+            earbuds(3, ReadingKind.SAMPLE, 100, 99, 100)
+        )
+
+        val decisions = masterEarDecisionsOf(readings)
+
+        assertEquals(
+            listOf(BatteryChannel.RIGHT, BatteryChannel.RIGHT, BatteryChannel.RIGHT, BatteryChannel.RIGHT),
+            decisions.map { it.ear }
+        )
+        assertEquals(
+            listOf(
+                MasterEarSource.BACKFILLED,
+                MasterEarSource.BACKFILLED,
+                MasterEarSource.EVIDENCE,
+                MasterEarSource.CARRIED
+            ),
+            decisions.map { it.source }
+        )
+    }
+
+    @Test
+    fun masterEarDecisions_doesNotBackfillAcrossEarOfflineOrReconnect() {
+        // 左耳入仓（离线）再回来，是一道分段边界：回来的 100/100 不能拿之后的证据回推到入仓前
+        val readings = listOf(
+            earbuds(0, ReadingKind.SESSION_START, 100, 100, 100),
+            earbuds(1, ReadingKind.SAMPLE, 100, null, 100),
+            // 左耳回来，两耳都是 100（弱证据）
+            earbuds(2, ReadingKind.SAMPLE, 100, 100, 100),
+            // 之后系统上报只对得上左耳
+            earbuds(3, ReadingKind.SAMPLE, 95, 95, 100)
+        )
+
+        val decisions = masterEarDecisionsOf(readings)
+
+        // 第 0 条在离线前那一段，没有强证据，只能默认左耳
+        assertEquals(MasterEarSource.DEFAULT, decisions[0].source)
+        // 离线后的第 2 条由第 3 条证据回填
+        assertEquals(BatteryChannel.LEFT, decisions[2].ear)
+        assertEquals(MasterEarSource.BACKFILLED, decisions[2].source)
+    }
+
+    @Test
+    fun masterEarDecisions_reportsDefaultWhenThereIsNoEvidence() {
+        val readings = listOf(
+            earbuds(0, ReadingKind.SESSION_START, 100, 100, 100),
+            earbuds(1, ReadingKind.SAMPLE, 90, 91, 92)
+        )
+
+        val decisions = masterEarDecisionsOf(readings)
+
+        assertEquals(listOf(BatteryChannel.LEFT, BatteryChannel.LEFT), decisions.map { it.ear })
+        // 第一条无证据取默认左耳，后续无证据沿用上一次
+        assertEquals(
+            listOf(MasterEarSource.DEFAULT, MasterEarSource.CARRIED),
+            decisions.map { it.source }
         )
     }
 
