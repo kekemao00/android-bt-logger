@@ -7,7 +7,8 @@ import com.xingkeqi.btlogger.domain.battery.computeDrainStats
 import com.xingkeqi.btlogger.domain.battery.evaluateSession
 import com.xingkeqi.btlogger.domain.battery.forChannel
 import com.xingkeqi.btlogger.domain.battery.levelOf
-import com.xingkeqi.btlogger.domain.battery.masterEarsOf
+import com.xingkeqi.btlogger.domain.battery.MasterEarSource
+import com.xingkeqi.btlogger.domain.battery.masterEarDecisionsOf
 import com.xingkeqi.btlogger.domain.battery.powerOffTail
 import com.xingkeqi.btlogger.domain.battery.splitBatterySessions
 import com.xingkeqi.btlogger.domain.battery.withMasterLevel
@@ -77,6 +78,7 @@ data class HeadsetSampleRow(
     val rightLevel: Int? = null,
     val caseLevel: Int? = null,
     val primaryEar: BatteryChannel? = null,
+    val primaryEarSource: MasterEarSource? = null,
     val masterLevel: Int? = null
 )
 
@@ -103,10 +105,13 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
         val ordered = deviceRecords.sortedWith(compareBy<RecordInfo> { it.timestamp }.thenBy { it.id })
         val name = ordered.last().name
         val rawReadings = ordered.map { it.toBatteryReading() }
-        // 主耳逐条推断一次，三处共用：系统上报取值、统计行的主耳、明细行的主耳
-        val masters = masterEarsOf(rawReadings)
-        // 明细表保留原始系统上报值（与“连接记录”一致），只补上主耳；统计才换成主耳的电量
-        val readings = rawReadings.mapIndexed { index, reading -> reading.copy(primaryEar = masters[index]) }
+        // 主耳逐条推断一次（含分段回填），三处共用：系统上报取值、统计行的主耳、明细行的主耳
+        val masterDecisions = masterEarDecisionsOf(rawReadings)
+        // 明细表保留原始系统上报值（与“连接记录”一致），只补上主耳与判定依据；统计才换成主耳的电量
+        val readings = rawReadings.mapIndexed { index, reading ->
+            val decision = masterDecisions[index]
+            reading.copy(primaryEar = decision.ear, primaryEarSource = decision.source)
+        }
         val headsetReadings = readings.map { it.withMasterLevel(it.primaryEar) }
         // 统计行按“系统上报、左耳、右耳”的顺序，与只有系统电量的旧导出保持一致的首行
         val channels = availableChannels(rawReadings).sortedBy { it != BatteryChannel.HEADSET }
@@ -176,6 +181,7 @@ fun buildBatteryExport(records: List<RecordInfo>, now: Long? = null): BatteryExp
                     rightLevel = levels[BatteryChannel.RIGHT],
                     caseLevel = reading.caseLevel,
                     primaryEar = reading.primaryEar,
+                    primaryEarSource = reading.primaryEarSource,
                     // 与 withMasterLevel 同一口径：主耳电量优先，没有左右耳数据时就是系统上报值
                     masterLevel = reading.primaryEar?.let(reading::levelOf) ?: reading.headsetLevel
                 )
